@@ -1,0 +1,15 @@
+[Unit]
+Description=Archive BIJ runner logs to customer storage
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/var/lib/fireside/images-batch.env
+EnvironmentFile=/etc/%i/host.env
+ExecStartPre=-/usr/bin/docker rm -f %i.log-archive
+ExecStart=/bin/bash /etc/%i/archive-logs.sh
+ExecStopPost=-/usr/bin/docker rm -f %i.log-archive
+TimeoutStartSec=2min

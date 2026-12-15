@@ -1,0 +1,349 @@
+# Quickstart: the Fireside runtime (Temporal, the training worker and its
+# jobs) on one VM in your own GCP project, in a VPC with no external addresses
+# whose only egress is Google APIs and, through a Secure Web Proxy, the
+# Fireworks API. Copy this directory into your infrastructure repo, add
+# a backend, fill in terraform.tfvars and apply in your project. Fireworks
+# never applies it.
+
+terraform {
+  required_version = ">= 1.9.0"
+
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 7.0"
+    }
+    # The network module's Secure Web Proxy service agent.
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "~> 7.0"
+    }
+  }
+
+  # backend "gcs" {
+  #   bucket = "<your-terraform-state-bucket>"
+  #   prefix = "fireside"
+  # }
+}
+
+variable "project_id" {
+  description = "Your GCP project."
+  type        = string
+}
+
+variable "region" {
+  type    = string
+  default = "us-central1"
+}
+
+variable "zone" {
+  type    = string
+  default = "us-central1-a"
+}
+
+variable "machine_type" {
+  description = "The runtime VM's machine type. It runs no GPU work: size it for Temporal, PostgreSQL and tokenizing max_concurrent jobs. A change stops and resizes the VM; its work disk and jobs carry over. GCE resizes in place only within a machine series (e2-standard-4 to e2-highmem-8); install.sh refuses other changes."
+  type        = string
+  default     = "e2-standard-4"
+  nullable    = false
+}
+
+variable "subnet_cidr" {
+  description = "IP range of the runtime's subnet."
+  type        = string
+  default     = "10.10.0.0/24"
+}
+
+variable "existing_network" {
+  description = "Run in your own VPC instead of the network module's: subnetwork is the self link of a subnet in region. Then the module's egress controls are yours to provide (existing-vpc.md): give egress_proxy, an explicit proxy that enforces the Fireworks allowlist, and its TLS inspection CA, or the runtime reaches Fireworks directly. Null: the quickstart creates the network."
+  type = object({
+    subnetwork            = string
+    egress_proxy          = optional(string)
+    tls_inspection_ca_pem = optional(string)
+    gate_subnet           = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.existing_network == null || can(regex("projects/[^/]+/regions/[^/]+/subnetworks/[^/]+$", var.existing_network.subnetwork))
+    error_message = "existing_network.subnetwork is a subnet's self link, projects/<p>/regions/<r>/subnetworks/<s>."
+  }
+
+  validation {
+    condition     = var.existing_network == null ? true : strcontains(var.existing_network.subnetwork, "/regions/${var.region}/")
+    error_message = "existing_network.subnetwork must be in region: the VM and its work disk are created there."
+  }
+}
+
+variable "release_manifest" {
+  description = "The release's fireside-release.json (docs/release-manifest.md). The VM boots the release's Compute Engine image (vm_images.gcp), which carries the runtime and training images: nothing to pull, no registry. Null: fireside-release.json in this directory."
+  type        = string
+  default     = null
+}
+
+variable "fireworks_account_id" {
+  description = "Your Fireworks account id."
+  type        = string
+}
+
+variable "dataset_buckets" {
+  description = "Buckets holding your training data."
+  type        = set(string)
+  default     = []
+}
+
+variable "job_submitters" {
+  description = "Who may submit and cancel jobs, e.g. group:ml-team@example.com."
+  type        = set(string)
+  default     = []
+}
+
+variable "workload" {
+  description = "both (default): training and batch jobs in one runtime, each from its own job image (needs a release whose VM image carries a training image); or training, or batch. Fixed at installation: a later plan that changes it fails."
+  type        = string
+  default     = "both"
+}
+
+variable "batch_deployments" {
+  description = "With workload = \"batch\" or \"both\" and api_port: the preemptible deployment each model's batch jobs run on, {\"accounts/<a>/models/<m>\" = \"accounts/<a>/deployments/<d>\"}. Other models' jobs get a deployment of their own."
+  type        = map(string)
+  default     = {}
+}
+
+variable "batch_max_concurrency" {
+  description = "With workload = \"batch\" or \"both\": the most inference requests one batch job keeps in flight, 1 to 10,000. Null: the runtime default, 10,000."
+  type        = number
+  default     = null
+}
+
+variable "tokenizer_download_models" {
+  description = "Tokenizer files an administrator enabled for training models whose tokenizer the job image does not bake, as {\"accounts/fireworks/models/<m>\" = \"gs://<bucket>/<prefix>\"}. The module grants the VM's service account read on each bucket named here."
+  type        = map(string)
+  default     = {}
+}
+
+provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+provider "google-beta" {
+  project = var.project_id
+  region  = var.region
+}
+
+variable "wif_audience" {
+  description = "Audience of the VM's identity token: the one in its workload identity federation binding at Fireworks."
+  type        = string
+  default     = "https://api.fireworks.ai"
+}
+
+variable "fireworks_service_account" {
+  description = "Optional check: the Fireworks service account of the binding the instance's token matches. Fireworks refuses the exchange if it names another one; it never chooses between bindings. Null: no check."
+  type        = string
+  default     = null
+}
+
+variable "credential_ttl_minutes" {
+  description = "Lifetime the host asks for each short-lived Fireworks key. Fireworks may grant less (the binding's max_key_ttl)."
+  type        = number
+  default     = 60
+}
+
+variable "credential_refresh_minutes" {
+  description = "How often the host renews its key; at most a third of credential_ttl_minutes. If Fireworks grants a key shorter than two renewals, the runtime refuses to start and its boot log names a value that fits."
+  type        = number
+  default     = 15
+}
+
+variable "api_port" {
+  description = "Serve the runtime's Gateway API on this port of its private address. Null: no API."
+  type        = number
+  default     = null
+}
+
+variable "api_hostname_provider" {
+  description = "customer: you pass api_hostname. fireworks: a runtime Fireworks hosts; the name is fireside.<api_dns_zone's domain>."
+  type        = string
+  default     = "customer"
+}
+
+variable "api_hostname" {
+  description = "Your host name for the API, for example fireside.ml.acme.internal. Required with api_port."
+  type        = string
+  default     = null
+}
+
+variable "api_dns_zone" {
+  description = "An existing private Cloud DNS zone in project_id for the API's A record. customer: optional, it must contain api_hostname; null: add the record to your own DNS. fireworks: required."
+  type        = string
+  default     = null
+}
+
+variable "api_source_ranges" {
+  description = "Private ranges allowed to reach api_port (your VPN's, a peered network's)."
+  type        = list(string)
+  default     = []
+}
+
+variable "api_tls_secret" {
+  description = "Serve your own certificate for api_hostname, for example from your internal CA, rather than one the runtime makes: a Secret Manager secret, projects/<project>/secrets/<id>, whose latest version is the certificate (PEM, leaf first, then its chain) followed by its unencrypted key. Its value stays out of Terraform. Null: the runtime's own certificate, which clients pin."
+  type        = string
+  default     = null
+}
+
+variable "api_auth" {
+  description = "key: the API accepts the runtime's own Fireworks key. fireworks: people who ran `firectl signin` for fireworks_account_id (admins, or members with api_auth_role = member). Needs api_port."
+  type        = string
+  default     = "key"
+}
+
+variable "api_auth_role" {
+  description = "With api_auth = fireworks: admin (default) or member."
+  type        = string
+  default     = "admin"
+}
+
+variable "allow_hugging_face" {
+  description = "Let the VM reach Hugging Face through the egress proxy. Off by default: the job image bakes its tokenizers."
+  type        = bool
+  default     = false
+}
+
+variable "dns_allowlist" {
+  description = "The network's DNS allowlist: the VM resolves only the names it needs, so data cannot leave in DNS lookups. Turn off only if you attach your own Cloud DNS response policy to the VPC (a VPC takes one)."
+  type        = bool
+  default     = true
+}
+
+variable "dns_allowed_names" {
+  description = "More names the VM's network may resolve, such as a private zone of yours this VPC sees (\"*.ml.acme.com\"). See the network module's dns_allowed_names."
+  type        = list(string)
+  default     = []
+}
+
+locals {
+  # The release manifest's fields this root reads (docs/release-manifest.md).
+  release  = jsondecode(file(coalesce(var.release_manifest, "${path.module}/fireside-release.json")))
+  vm_image = "projects/${local.release.vm_images.gcp.project}/global/images/${local.release.vm_images.gcp.image}"
+
+  # The network module's, or yours.
+  network = var.existing_network != null ? var.existing_network : {
+    subnetwork            = module.network[0].subnetwork
+    egress_proxy          = module.network[0].egress_proxy
+    tls_inspection_ca_pem = module.network[0].tls_inspection_ca_pem
+    gate_subnet           = null
+  }
+}
+
+# An install from before existing_network keeps its network.
+moved {
+  from = module.network
+  to   = module.network[0]
+}
+
+check "existing_network_egress" {
+  assert {
+    condition     = var.existing_network == null || try(var.existing_network.egress_proxy, null) != null
+    error_message = "existing_network has no egress_proxy: the runtime's gate filters what well-behaved jobs send Fireworks, but nothing in the network stops a job from reaching any host your VPC allows. Provide an allowlisting proxy, or the controls in existing-vpc.md."
+  }
+}
+
+module "network" {
+  count = var.existing_network == null ? 1 : 0
+
+  # In your repo, point this at a pinned copy, e.g.
+  # "git::https://github.com/fw-ai/fireworks.git//cd_rom/infra/gcp/network?ref=<commit>".
+  source = "../../modules/network"
+
+  project_id  = var.project_id
+  region      = var.region
+  subnet_cidr = var.subnet_cidr
+
+  allow_hugging_face = var.allow_hugging_face
+  dns_allowlist      = var.dns_allowlist
+  dns_allowed_names  = var.dns_allowed_names
+}
+
+module "runtime" {
+  # In your repo, point this at a pinned copy, e.g.
+  # "git::https://github.com/fw-ai/fireworks.git//cd_rom/infra/gcp/runtime_vm?ref=<commit>".
+  source = "../../modules/runtime-vm"
+
+  project_id   = var.project_id
+  region       = var.region
+  zone         = var.zone
+  machine_type = var.machine_type
+  subnetwork   = local.network.subnetwork
+  egress_proxy = local.network.egress_proxy
+  gate_subnet  = local.network.gate_subnet
+  # The gate trusts the proxy's TLS inspection CA.
+  extra_ca_pem               = local.network.tls_inspection_ca_pem
+  vm_image                   = local.vm_image
+  fireworks_account_id       = var.fireworks_account_id
+  dataset_buckets            = var.dataset_buckets
+  job_submitters             = var.job_submitters
+  tokenizer_download_models  = var.tokenizer_download_models
+  workload                   = var.workload
+  batch_deployments          = var.batch_deployments
+  batch_max_concurrency      = var.batch_max_concurrency
+  api_port                   = var.api_port
+  api_hostname_provider      = var.api_hostname_provider
+  api_hostname               = var.api_hostname
+  api_dns_zone               = var.api_dns_zone
+  api_source_ranges          = var.api_source_ranges
+  api_tls_secret             = var.api_tls_secret
+  api_auth                   = var.api_auth
+  api_auth_role              = var.api_auth_role
+  wif_audience               = var.wif_audience
+  fireworks_service_account  = var.fireworks_service_account
+  credential_ttl_minutes     = var.credential_ttl_minutes
+  credential_refresh_minutes = var.credential_refresh_minutes
+}
+
+output "release" {
+  description = "The release this VM runs, and its Compute Engine image."
+  value       = { version = local.release.version, vm_image = local.vm_image }
+}
+
+output "artifact_root" {
+  description = "Where jobs go: write <artifact_root>/<job_id>/job.json to submit one."
+  value       = module.runtime.artifact_root
+}
+
+output "wif_identity" {
+  description = "Send this to Fireworks to create the VM's binding. The runtime starts once the binding is active; no API key is stored."
+  value       = module.runtime.wif_identity
+}
+
+output "service_account_email" {
+  value = module.runtime.service_account_email
+}
+
+output "logs_command" {
+  value = module.runtime.logs_command
+}
+
+output "boot_log_command" {
+  value = module.runtime.boot_log_command
+}
+
+output "api_url" {
+  description = "The Gateway API under api_hostname (null without api_port)."
+  value       = module.runtime.api_url
+}
+
+output "api_auth" {
+  description = "Which callers the API accepts: key or fireworks (firectl signin)."
+  value       = module.runtime.api_auth
+}
+
+output "api_hostname" {
+  description = "The API's host name, for its TLS certificate (null without api_port)."
+  value       = module.runtime.api_hostname
+}
+
+output "api_address" {
+  description = "Where api_hostname's A record points (null without api_port)."
+  value       = module.runtime.api_address
+}

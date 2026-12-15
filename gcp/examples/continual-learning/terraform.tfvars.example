@@ -1,0 +1,5 @@
+project_id            = "acme-ml"
+service_account_email = "fireside@acme-ml.iam.gserviceaccount.com"
+config_uri            = "gs://acme-cl/configs/round-001.json"
+dataset_prefixes      = ["gs://acme-cl/datasets/"]
+state_prefixes        = ["gs://acme-cl/runs/round-001/", "gs://acme-cl/snapshots/round-001/"]

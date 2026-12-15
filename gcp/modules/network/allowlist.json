@@ -1,0 +1,31 @@
+{
+  "comment": "Every request Fireside may send to Fireworks. Anything else is refused. In a path, * is one name (no / or :) and a trailing /** is anything below. A request other than GET or HEAD may carry only the query parameters its rule names in query (* is any). Read by the runtime's gate (allowlist.go) and by the network's egress rules (infra/gcp/network, infra/aws/network).",
+  "hosts": ["api.fireworks.ai", "us.api.fireworks.ai"],
+  "rules": [
+    {"methods": ["POST"], "path": "/inference/v1/chat/completions", "use": "chat, terminal agent, batch"},
+    {"methods": ["POST"], "path": "/inference/v1/completions", "use": "batch, sampling during training"},
+    {"methods": ["*"], "path": "/training/v1/serverless/**", "query": ["*"], "use": "serverless training"},
+    {"methods": ["*"], "path": "/training/v1/rlorTrainerJobs/*/*/**", "query": ["*"], "use": "talking to a dedicated trainer"},
+
+    {"methods": ["GET"], "path": "/inference/v1/models", "use": "API key check and model picker"},
+    {"methods": ["GET"], "path": "/v1/accounts", "use": "finding the account for a key"},
+    {"methods": ["POST"], "path": "/inference/v1/embeddings", "use": "embedding batch rows"},
+    {"methods": ["GET", "POST"], "path": "/v1/accounts/*/deployments", "query": ["deploymentId"], "use": "dedicated batch deployments (desktop, and batch jobs on their own deployment): find, create"},
+    {"methods": ["GET", "DELETE"], "path": "/v1/accounts/*/deployments/*", "query": ["ignoreChecks"], "use": "dedicated batch deployments (desktop, and batch jobs on their own deployment): read, delete"},
+    {"methods": ["GET"], "path": "/v1/accounts/*/deploymentShapes/**", "use": "batch hardware lookup"},
+    {"methods": ["POST"], "path": "/v1/accounts/*/deploymentShapeVersions:match", "use": "batch jobs: the throughput shape for a model's deployment"},
+    {"methods": ["POST"], "path": "/v1/accounts/*/rlorTrainerJobs", "query": ["rlorTrainerJobId", "trainingShape", "skipValidations"], "use": "dedicated trainer: create (the training SDK adds trainingShape and skipValidations when a training shape is pinned)"},
+    {"methods": ["GET", "DELETE"], "path": "/v1/accounts/*/rlorTrainerJobs/*", "use": "dedicated trainer: read, delete"},
+    {"methods": ["POST"], "path": "/v1/accounts/*/rlorTrainerJobs/*:resume", "use": "dedicated trainer: resume"},
+    {"methods": ["POST"], "path": "/v1/accounts/*/rlorTrainerJobs/*:logMetrics", "use": "training job: report step metrics"},
+    {"methods": ["GET"], "path": "/v1/accounts/*/models/*", "use": "base model lookup"},
+    {"methods": ["GET"], "path": "/v1/accounts/*/trainingShapes/*/versions/**", "use": "training shape lookup: list versions, or read one"},
+    {"methods": ["GET"], "path": "/v1/accounts/*/rlorTrainerJobs/*/checkpoints/**", "use": "saving the trained model: list checkpoints"},
+    {"methods": ["POST"], "path": "/v1/accounts/*/rlorTrainerJobs/*/checkpoints/*:promote", "use": "saving the trained model: promote a checkpoint"},
+    {"methods": ["POST"], "path": "/v1/accounts/*/checkpoints/*:promote", "use": "saving the trained model: promote a checkpoint (the training SDK's path)"},
+    {"methods": ["GET"], "path": "/v1/accounts/*/operations/*", "use": "saving the trained model: poll the promote's operation"},
+    {"methods": ["GET"], "path": "/v1/accounts/*/users", "use": "API_AUTH=fireworks (either API_AUTH_ROLE): the account-scoped check of a signed-in caller (membership, SSO policy) and an admin's role, read with the caller's sign-in token"},
+    {"methods": ["POST"], "path": "/inference/v1/oauth/token", "use": "keyless hosts: exchange the host's cloud identity token for a short-lived key (the API gateway forwards it to the control plane as /v1/oauth/token)"},
+    {"methods": ["HEAD"], "path": "/", "use": "keyless hosts: a reachability check after a failed key exchange (fetch-api-key.sh)"}
+  ]
+}

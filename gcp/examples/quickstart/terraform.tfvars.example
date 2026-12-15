@@ -1,0 +1,23 @@
+project_id           = "acme-ml"
+region               = "us-central1"
+zone                 = "us-central1-a"
+subnet_cidr          = "10.10.0.0/24"
+# The runtime VM's size. It needs no GPU; e2-standard-8 for more jobs at once.
+# machine_type       = "e2-standard-4"
+# Or your own VPC's subnet instead; its egress controls are then yours
+# (existing-vpc.md).
+# existing_network = {
+#   subnetwork            = "projects/acme-net/regions/us-central1/subnetworks/ml"
+#   egress_proxy          = "http://10.20.0.5:443"
+#   tls_inspection_ca_pem = "<the proxy's TLS inspection CA, PEM>"
+# }
+# The release you install: its fireside-release.json, next to main.tf by default.
+# release_manifest   = "fireside-release.json"
+fireworks_account_id = "acme"
+dataset_buckets      = ["acme-training-data"]
+job_submitters       = ["group:ml-team@acme.example"]
+
+# Key renewal. Lower the interval if Fireworks grants keys shorter than two
+# renewals (the binding's max_key_ttl); the boot log names a value that fits.
+# credential_ttl_minutes     = 60
+# credential_refresh_minutes = 15

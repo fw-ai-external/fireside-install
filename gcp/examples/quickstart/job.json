@@ -1,0 +1,11 @@
+{
+  "job_id": "sft-acme-001",
+  "account_id": "acme",
+  "artifact_root": "gs://acme-ml-fireside/jobs",
+  "training": {
+    "loss_method": "sft",
+    "base_model": "accounts/fireworks/models/qwen3-8b",
+    "dataset": "gs://acme-training-data/train.jsonl",
+    "output_model_id": "acme-support-v1"
+  }
+}

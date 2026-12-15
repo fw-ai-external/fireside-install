@@ -1,0 +1,664 @@
+#!/bin/bash
+# One-step Fireside install on GCP: writes terraform.tfvars, applies this
+# quickstart (./cloudshell.sh apply), waits for the runtime and prints how to
+# reach it.
+#
+#   ./install.sh --project <id> --fireworks-account <id> \
+#     [--region us-central1] [--zone us-central1-a] \
+#     [--machine-type e2-standard-4] \
+#     [--dataset-bucket <bucket>]... [--submitter <member>]... \
+#     [--fireworks-service-account <id>] \
+#     [--api-port 8080] [--api-hostname fireside.internal] \
+#     [--api-source-range <cidr>]... [--no-api] \
+#     [--api-auth fireworks|key] [--api-auth-role admin|member] \
+#     [--replace] [--yes] [--wait-minutes 10] [--plan]
+#
+# Rerunning it upgrades in place (same state bucket). It starts from your
+# terraform.tfvars (or the copy saved with the state) and keeps every setting
+# in it. A flag that would change or remove a setting already there is
+# refused unless you pass --replace or confirm at the prompt. --plan shows
+# Terraform's plan and changes nothing, terraform.tfvars included.
+# Terraform shows its plan and asks before applying it; --yes applies
+# without asking. If the plan is declined or fails, or the script stops
+# before Terraform starts applying, terraform.tfvars is put back as it was.
+# Once the apply has started the new settings stay (the previous file is
+# terraform.tfvars.bak), even if the apply or the copy saved with the state
+# then fails: the script says how to finish. A setting that is null counts as unset (api_port = null:
+# the API is off). Settings that come from the existing configuration's
+# api_hostname_provider are left to it: with fireworks, the API's name comes
+# from api_dns_zone, so no api_hostname is added and --api-hostname is refused.
+#
+# API, on a new install: on, reachable from IAP (35.235.240.0/20) so you can
+# tunnel in from your machine; add --api-source-range for a VPN or peered
+# range. --api-auth fireworks (the default): people who ran `firectl signin`
+# for the account, admins or, with --api-auth-role member, any member.
+# --api-auth key: only the runtime's own key, which never leaves the VM.
+# The installer verifies the API's certificate against the pin the runtime
+# logs, checks that it names the API's host, and saves it as fireside-ca.pem
+# for curl and firectl. The runtime keeps its certificate when the API's name
+# changes; after a rename the script stops and says how to replace it.
+#
+# --machine-type sizes the runtime VM (CPU and memory; it runs no GPU work).
+# Unset, the VM is e2-standard-4 (4 vCPUs, 16 GB). Changing it on a rerun
+# stops and resizes the VM; its work disk and jobs carry over. GCE resizes
+# only within a machine series (e2-standard-4 -> e2-highmem-8), so a rerun
+# refuses another series (e2 -> n2) before planning: that needs a new VM.
+# Series without Persistent Disk (Hyperdisk only: N4, C4, X4, ...) or with Arm
+# or GPUs are refused on any install: the VM's disks are pd-balanced.
+#
+# The runtime starts only once Fireworks has bound the VM's identity
+# (wif_identity) to your account; the script waits up to --wait-minutes.
+# Run it from this directory, next to fireside-release.json. Needs gcloud,
+# terraform, curl and openssl.
+set -euo pipefail
+cd "$(dirname "$0")"
+die() { echo "install.sh: $*" >&2; exit 1; }
+
+project="" account="" region="" zone="" machine_type="" fw_sa="" action="apply"
+api="" api_port="" api_hostname="" wait_minutes=10
+api_auth="" api_auth_role="" replace=0 yes=0
+buckets=() submitters=() api_ranges=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project) project="$2"; shift 2 ;;
+    --fireworks-account) account="$2"; shift 2 ;;
+    --region) region="$2"; shift 2 ;;
+    --zone) zone="$2"; shift 2 ;;
+    --machine-type) machine_type="$2"; shift 2 ;;
+    --dataset-bucket) buckets+=("$2"); shift 2 ;;
+    --submitter) submitters+=("$2"); shift 2 ;;
+    --fireworks-service-account) fw_sa="$2"; shift 2 ;;
+    --api-port) api_port="$2"; api=1; shift 2 ;;
+    --api-hostname) api_hostname="$2"; api=1; shift 2 ;;
+    --api-source-range) api_ranges+=("$2"); api=1; shift 2 ;;
+    --api-auth) api_auth="$2"; shift 2 ;;
+    --api-auth-role) api_auth_role="$2"; shift 2 ;;
+    --no-api) api=0; shift ;;
+    --replace) replace=1; shift ;;
+    --yes) yes=1; shift ;;
+    --wait-minutes) wait_minutes="$2"; shift 2 ;;
+    --plan) action="plan"; shift ;;
+    -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+done
+[ -n "$project" ] || die "--project is required"
+# Flag values go into terraform.tfvars inside "...": refuse what HCL would
+# read differently (quotes, backslashes, control characters, ${ and %{).
+plain() {
+  case "$2" in
+    *'"'* | *\\* | *[[:cntrl:]]* | *\$\{* | *%\{*) die "$1: '$2' has a character terraform.tfvars can't hold as-is (\", \\, a control character, \${ or %{)" ;;
+  esac
+}
+plain --project "$project"
+plain --fireworks-account "$account"
+plain --region "$region"
+plain --zone "$zone"
+plain --fireworks-service-account "$fw_sa"
+plain --api-hostname "$api_hostname"
+for v in ${buckets[@]+"${buckets[@]}"}; do plain --dataset-bucket "$v"; done
+for v in ${submitters[@]+"${submitters[@]}"}; do plain --submitter "$v"; done
+for v in ${api_ranges[@]+"${api_ranges[@]}"}; do plain --api-source-range "$v"; done
+[ -z "$api_port" ] || [[ "$api_port" =~ ^[0-9]+$ ]] || die "--api-port is a port number, such as 8443"
+[[ "$wait_minutes" =~ ^[0-9]+$ ]] || die "--wait-minutes is a whole number of minutes"
+[ -z "$machine_type" ] || [[ "$machine_type" =~ ^[a-z][a-z0-9-]*$ ]] ||
+  die "--machine-type is a Compute Engine machine type, such as e2-standard-8"
+# machine_series TYPE: e2 for e2-standard-4; legacy custom-4-8192 and the
+# shared-core f1-micro and g1-small are N1.
+machine_series() { case "$1" in custom-* | f1-micro | g1-small) echo n1 ;; *) echo "${1%%-*}" ;; esac; }
+# The VM's boot and work disks are pd-balanced and its image is x86, so only
+# x86 series that support Persistent Disk can run it. Newer series (N4, C4,
+# C4D, X4 and the like) take Hyperdisk only, Arm series (T2A, C4A, N4A) need
+# an Arm image, and accelerator series bring GPUs the runtime doesn't use.
+# Unknown series are refused too, rather than failing at create time.
+if [ -n "$machine_type" ]; then
+  case "$(machine_series "$machine_type")" in
+    e2 | n1 | n2 | n2d | t2d | c2 | c2d | c3 | c3d | h3 | m1 | m2 | m3 | z3) ;;
+    *) die "--machine-type: $machine_type can't run the runtime VM, whose disks are pd-balanced (Persistent Disk) and image is x86. Use an E2, N2, N2D, N1, T2D, C2, C2D, C3, C3D, H3, M1, M2, M3 or Z3 type, such as e2-standard-8 or n2-standard-8; Hyperdisk-only series such as N4, C4 or X4 aren't supported." ;;
+  esac
+fi
+case "$api_auth" in "" | fireworks | key) ;; *) die "--api-auth is fireworks or key" ;; esac
+case "$api_auth_role" in "" | admin | member) ;; *) die "--api-auth-role is admin or member" ;; esac
+if [ "$api_auth" = fireworks ]; then
+  [ "$api" != 0 ] || die "--api-auth fireworks needs the API: drop --no-api"
+  api=1
+fi
+iap_range="35.235.240.0/20"
+STATE_BUCKET="${STATE_BUCKET:-$project-fireside-tfstate}"
+STATE_PREFIX="${STATE_PREFIX:-fireside}"
+# The command that resumes this install against the state that owns its
+# resources: the project and both state settings, defaults included, so a
+# shell with other STATE_* values set can't point the retry elsewhere.
+retry="STATE_BUCKET=$(printf %q "$STATE_BUCKET") STATE_PREFIX=$(printf %q "$STATE_PREFIX") ./install.sh --project $(printf %q "$project")"
+
+scratch="$(mktemp -d)"
+stage="" tunnel_pid="" pending=0 applying=0
+progress="$scratch/apply-progress"
+cleanup() {
+  [ -z "$tunnel_pid" ] || kill "$tunnel_pid" 2>/dev/null || true
+  [ -z "$stage" ] || rm -rf "$stage"
+  # cloudshell.sh stopped before it was done. Until Terraform starts applying
+  # (plan declined or failed, interrupted before the apply), nothing changed:
+  # put the old terraform.tfvars back. Once it has started, the new settings
+  # may be live, and putting the old file back would make the next apply undo
+  # them: keep the new file and say how to finish.
+  local how="" bak=""
+  [ "$applying" = 0 ] || how="$(cat "$progress" 2>/dev/null || true)"
+  if [ "$pending" = 1 ] && [ -z "$how" ]; then
+    if [ -f "$scratch/previous.tfvars" ]; then cp "$scratch/previous.tfvars" terraform.tfvars; else rm -f terraform.tfvars; fi
+    echo "install.sh: nothing applied, so terraform.tfvars is back as it was." >&2
+  elif [ "$pending" = 1 ] && [ -f "$scratch/previous.tfvars" ]; then
+    cp "$scratch/previous.tfvars" terraform.tfvars.bak
+    bak=" (the previous one is terraform.tfvars.bak)"
+  fi
+  case "$how" in
+    started)
+      cat >&2 <<EOF
+install.sh: Terraform started applying and did not finish, so some of the
+changes may be in place. terraform.tfvars keeps the settings you approved$bak.
+Don't put the old file back: the next apply would undo what was applied.
+Rerun to finish: Terraform plans from what is in place now and applies the
+rest.
+  $retry
+EOF
+      ;;
+    applied)
+      cat >&2 <<EOF
+install.sh: Terraform applied the plan, but saving terraform.tfvars next to
+the state failed. terraform.tfvars has the applied settings$bak.
+Save it once gcloud can write to the state bucket:
+  gcloud storage cp terraform.tfvars $(printf %q "gs://$STATE_BUCKET/$STATE_PREFIX/terraform.tfvars")
+or rerun, which has nothing left to apply and saves the file:
+  $retry
+EOF
+      ;;
+  esac
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Sign-in: prompts only for what is missing.
+[ -n "$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null)" ] || gcloud auth login
+gcloud auth application-default print-access-token >/dev/null 2>&1 || gcloud auth application-default login
+
+# tfv get|set|del KEY FILE [VALUE]: one top-level assignment of a tfvars file,
+# however many lines it spans (lists, objects, heredocs). get prints the value
+# without whitespace or comments, for comparing; set replaces the assignment
+# in place or appends it; del drops it. Every other line is kept as it is.
+tfv() {
+  TFV_MODE="$1" TFV_KEY="$2" TFV_VAL="${4:-}" awk '
+    function scan(text,   i, c, out) {
+      out = ""
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        if (in_str) {
+          out = out c
+          if (c == "\\") { i++; out = out substr(text, i, 1) } else if (c == "\"") in_str = 0
+          continue
+        }
+        if (c == "\"") { in_str = 1; out = out c; continue }
+        if (c == "#" || substr(text, i, 2) == "//") break
+        if (c == " " || c == "\t" || c == "\r") continue
+        if (index("[{(", c)) depth++
+        else if (index("]})", c)) depth--
+        out = out c
+      }
+      if (match(out, /<<-?[A-Za-z_][A-Za-z0-9_]*$/)) { hd = substr(out, RSTART + 2); sub(/^-/, "", hd) }
+      return out
+    }
+    function emit(line) {
+      if (cur != key) { if (mode != "get") print line }
+      else if (mode == "set" && !written) { print key " = " val; written = 1 }
+    }
+    BEGIN { mode = ENVIRON["TFV_MODE"]; key = ENVIRON["TFV_KEY"]; val = ENVIRON["TFV_VAL"] }
+    {
+      line = $0
+      if (hd != "") {
+        t = line; gsub(/^[ \t]+|[ \t]+$/, "", t)
+        if (cur == key) norm = norm "\n" line
+        emit(line)
+        if (t == hd) { hd = ""; if (depth <= 0) { depth = 0; cur = "" } }
+        next
+      }
+      if (cur == "") {
+        if (!match(line, /^[ \t]*[A-Za-z_][A-Za-z0-9_-]*[ \t]*=/)) { emit(line); next }
+        cur = line; sub(/^[ \t]*/, "", cur); sub(/[ \t]*=.*/, "", cur)
+        text = line; sub(/^[^=]*=/, "", text)
+        if (cur == key) { found = 1; norm = "" }
+      } else text = line
+      piece = scan(text)
+      if (cur == key) norm = norm piece
+      emit(line)
+      if (hd == "" && depth <= 0) { depth = 0; cur = "" }
+    }
+    END {
+      if (mode == "get") {
+        if (!found) exit 1
+        gsub(/,\]/, "]", norm); gsub(/,\}/, "}", norm)
+        print norm
+      } else if (mode == "set" && !found) print key " = " val
+    }' "$3"
+}
+# setting KEY FILE: the value of KEY, as tfv get prints it; fails when KEY is
+# missing or null (Terraform treats a null input as unset).
+setting() {
+  local v
+  v="$(tfv get "$1" "$2")" || return 1
+  [ "$v" != null ] || return 1
+  printf '%s\n' "$v"
+}
+# The normalized form of an HCL value, as tfv get prints it.
+norm() { printf 'x = %s\n' "$1" >"$scratch/norm"; tfv get x "$scratch/norm"; }
+unquote() { sed 's/^"\(.*\)"$/\1/'; }
+hcl_list() { local out="" x; for x in "$@"; do out+="${out:+, }\"$x\""; done; echo "[$out]"; }
+
+# Start from what is installed: terraform.tfvars here, or the copy cloudshell.sh
+# saved next to the state.
+base="$scratch/base.tfvars"
+if [ -f terraform.tfvars ]; then
+  cp terraform.tfvars "$base"
+  echo "Starting from terraform.tfvars; settings in it are kept."
+elif gcloud storage cp "gs://$STATE_BUCKET/$STATE_PREFIX/terraform.tfvars" "$base" >/dev/null 2>"$scratch/saved.err"; then
+  echo "Starting from gs://$STATE_BUCKET/$STATE_PREFIX/terraform.tfvars; settings in it are kept."
+elif grep -qE 'matched no objects|not found: 404' "$scratch/saved.err"; then
+  # No saved copy (or no state bucket yet): a new install.
+  : >"$base"
+else
+  # Any other failure (permission, credentials, network) could hide an
+  # installed configuration: stop rather than start over from defaults.
+  cat "$scratch/saved.err" >&2
+  die "couldn't read gs://$STATE_BUCKET/$STATE_PREFIX/terraform.tfvars, the settings saved with the state, so this can't tell what is installed. Fix the error above and rerun. Nothing changed."
+fi
+fresh=1
+[ ! -s "$base" ] || fresh=0
+has() { setting "$1" "$base" >/dev/null; }
+
+# What the flags ask for. want KEY VALUE EXPLICIT: an explicit value (a flag)
+# replaces a different one already set, which needs --replace or a yes; a
+# default only fills a setting that is missing. drop KEY: remove it.
+ops=() adds=() conflicts=()
+want() {
+  local old
+  if old="$(setting "$1" "$base")"; then
+    if [ "$3" = 1 ] && [ "$old" != "$(norm "$2")" ]; then
+      conflicts+=("$1: $old -> $2")
+      ops+=("set" "$1" "$2")
+    fi
+  else
+    adds+=("$1 = $2")
+    ops+=("set" "$1" "$2")
+  fi
+}
+drop() {
+  local old
+  if old="$(setting "$1" "$base")"; then
+    conflicts+=("$1: $old -> (removed)")
+    ops+=("del" "$1" "")
+  fi
+}
+flag() { if [ -n "$1" ]; then echo 1; else echo 0; fi; }
+
+want project_id "\"$project\"" 1
+if [ -n "$account" ]; then
+  want fireworks_account_id "\"$account\"" 1
+else
+  has fireworks_account_id || die "--fireworks-account is required"
+fi
+old_region="$(setting region "$base" | unquote || true)"
+want region "\"${region:-us-central1}\"" "$(flag "$region")"
+if [ -n "$zone" ]; then
+  want zone "\"$zone\"" 1
+elif [ -n "$region" ] && [ -n "$old_region" ] && [ "$region" != "$old_region" ]; then
+  # A new region needs a zone in it.
+  want zone "\"$region-a\"" 1
+else
+  want zone "\"${region:-${old_region:-us-central1}}-a\"" 0
+fi
+[ -z "$machine_type" ] || want machine_type "\"$machine_type\"" 1
+# A rerun resizes the VM in place: Terraform stops it and sets the new type.
+# GCE does that only within a machine series (e2-standard-4 -> e2-highmem-8),
+# and across series only among first and second generations; moving to a
+# newer series (N4, C3, C4) or to or from Local SSD types needs a new VM. Allow only same-series changes, checked
+# here so Terraform never stops a working runtime for a resize GCE refuses.
+if [ -n "$machine_type" ] && [ "$fresh" = 0 ]; then
+  old_type="$(setting machine_type "$base" | unquote || echo e2-standard-4)"
+  if [ "$old_type" != "$machine_type" ]; then
+    old_series="$(machine_series "$old_type")" new_series="$(machine_series "$machine_type")"
+    if [ "$old_series" != "$new_series" ] || [[ "$old_type$machine_type" == *-lssd* ]]; then
+      die "--machine-type: the runtime VM is $old_type, and GCE can't resize it to $machine_type in place: it resizes only within a machine series (here $old_series-*, such as $old_series-standard-8). A move to $machine_type needs a new VM, so reinstall instead (a new install, in another project or after terraform destroy, which deletes the work disk and its jobs). Nothing changed."
+    fi
+  fi
+fi
+[ ${#buckets[@]} -eq 0 ] || want dataset_buckets "$(hcl_list "${buckets[@]}")" 1
+[ ${#submitters[@]} -eq 0 ] || want job_submitters "$(hcl_list "${submitters[@]}")" 1
+[ -z "$fw_sa" ] || want fireworks_service_account "\"$fw_sa\"" 1
+
+# The API. Without an API flag, a rerun keeps what is installed; a new
+# install turns it on.
+if [ -z "$api" ]; then
+  if [ "$fresh" = 1 ] || has api_port; then api=1; else api=0; fi
+fi
+if [ "$api" = 0 ]; then
+  [ "$fresh" = 1 ] || for k in api_port api_hostname api_hostname_provider api_dns_zone api_source_ranges api_tls_secret api_auth api_auth_role; do drop "$k"; done
+else
+  turning_on=0
+  has api_port || turning_on=1
+  want api_port "${api_port:-8080}" "$(flag "$api_port")"
+  # api_hostname_provider = fireworks names the API from api_dns_zone, and
+  # runtime_vm requires api_hostname unset for it: never add one.
+  provider="$(setting api_hostname_provider "$base" | unquote || true)"
+  if [ "$provider" = fireworks ]; then
+    [ -z "$api_hostname" ] || die "--api-hostname: api_hostname_provider = fireworks names the API from api_dns_zone; drop --api-hostname"
+    has api_dns_zone || die "api_hostname_provider = fireworks needs api_dns_zone in terraform.tfvars"
+  else
+    want api_hostname "\"${api_hostname:-fireside.internal}\"" "$(flag "$api_hostname")"
+  fi
+  if [ ${#api_ranges[@]} -gt 0 ]; then
+    want api_source_ranges "$(hcl_list "$iap_range" "${api_ranges[@]}")" 1
+  else
+    want api_source_ranges "$(hcl_list "$iap_range")" 0
+  fi
+  # A rerun without --api-auth keeps the installed mode, even when that is
+  # the default (key) and so not written down.
+  if [ -n "$api_auth" ] || [ "$turning_on" = 1 ]; then
+    want api_auth "\"${api_auth:-fireworks}\"" "$(flag "$api_auth")"
+  fi
+  if [ -n "$api_auth_role" ] || { [ "$turning_on" = 1 ] && [ "${api_auth:-fireworks}" = fireworks ]; }; then
+    want api_auth_role "\"${api_auth_role:-admin}\"" "$(flag "$api_auth_role")"
+  fi
+fi
+
+if [ ${#adds[@]} -gt 0 ]; then
+  echo "Adds to terraform.tfvars:"
+  printf '  %s\n' "${adds[@]}"
+fi
+if [ ${#conflicts[@]} -gt 0 ]; then
+  echo "Replaces settings already in terraform.tfvars:"
+  printf '  %s\n' "${conflicts[@]}"
+  if [ "$replace" != 1 ]; then
+    [ -t 0 ] || die "refusing to replace existing settings: rerun with --replace, or drop those flags to keep them"
+    read -r -p "Replace them? [y/N] " answer
+    case "$answer" in y | Y | yes) ;; *) die "nothing changed" ;; esac
+  fi
+fi
+
+candidate="$scratch/terraform.tfvars"
+cp "$base" "$candidate"
+i=0
+while [ $i -lt ${#ops[@]} ]; do
+  tfv "${ops[$i]}" "${ops[$((i + 1))]}" "$candidate" "${ops[$((i + 2))]}" >"$candidate.next"
+  mv "$candidate.next" "$candidate"
+  i=$((i + 3))
+done
+
+# What the install ends up with.
+get() { setting "$1" "$candidate" | unquote; }
+region="$(get region)" zone="$(get zone)"
+account="$(get fireworks_account_id)"
+if [ "$api" = 1 ]; then
+  api_auth="$(get api_auth || echo key)"
+  api_auth_role="$(get api_auth_role || echo admin)"
+fi
+
+export PROJECT_ID="$project"
+export STATE_LOCATION="${STATE_LOCATION:-$region}"
+[ "$yes" = 0 ] || export AUTO_APPROVE=1
+if [ "$action" = plan ]; then
+  if [ -f terraform.tfvars ] && cmp -s "$candidate" terraform.tfvars; then
+    ./cloudshell.sh plan
+  else
+    # Plan with the new settings in a copy beside this directory (the modules'
+    # relative sources still resolve), so terraform.tfvars stays as it is.
+    stage="$(mktemp -d "../.fireside-plan.XXXXXX")"
+    tar -cf - --exclude=.terraform --exclude=terraform.tfvars --exclude=backend_override.tf . | tar -xf - -C "$stage"
+    cp "$candidate" "$stage/terraform.tfvars"
+    echo "Planning with the settings above in a temporary copy; terraform.tfvars is unchanged."
+    "$stage/cloudshell.sh" plan
+  fi
+  exit 0
+fi
+
+# cloudshell.sh applies terraform.tfvars, so the new settings go there for the
+# apply. It records in APPLY_PROGRESS when Terraform starts applying; if it
+# stops before that, cleanup puts the previous file back.
+changed=0
+if ! cmp -s "$candidate" terraform.tfvars 2>/dev/null; then
+  changed=1
+  [ ! -f terraform.tfvars ] || cp terraform.tfvars "$scratch/previous.tfvars"
+  pending=1
+  cp "$candidate" terraform.tfvars
+fi
+applying=1
+APPLY_PROGRESS="$progress" ./cloudshell.sh apply
+pending=0 applying=0
+if [ "$changed" = 1 ] && [ -f "$scratch/previous.tfvars" ]; then
+  cp "$scratch/previous.tfvars" terraform.tfvars.bak
+  echo "Wrote terraform.tfvars (the previous one is terraform.tfvars.bak)."
+fi
+
+# output NAME: a Terraform output, empty when it is null or missing (Terraform
+# stores no null outputs, so both read as not found). Any other failure (state
+# lock, backend, credentials) stops here rather than reading as "no output".
+output() {
+  local v
+  if v="$(terraform output -no-color -raw "$1" 2>"$scratch/output.err")"; then
+    [ "$v" = null ] || printf '%s\n' "$v"
+  elif ! grep -q "Output \"$1\" not found" "$scratch/output.err"; then
+    cat "$scratch/output.err" >&2
+    die "terraform output $1 failed after the apply. Fix the error above, then rerun to check the runtime: $retry"
+  fi
+}
+# The API's endpoint as Terraform resolved it: the host name may come from
+# api_hostname_provider rather than terraform.tfvars. No api_url: the API is
+# off (api_port null).
+if [ "$api" = 1 ]; then
+  api_url="$(output api_url)"
+  if [ -z "$api_url" ]; then
+    echo "Terraform reports no API (api_url is null): checking the runtime without it."
+    api=0
+  else
+    api_hostname="$(output api_hostname)"
+    api_port="${api_url##*:}"
+  fi
+fi
+instance="$(output boot_log_command | sed -n 's/.*get-serial-port-output \([^ ]*\) .*/\1/p')"
+boot_log="gcloud compute instances get-serial-port-output $instance --project $project --zone $zone"
+# Cloud Logging carries the runtime container's output (cloud_logging, on in
+# this quickstart). Null logs_command: it is off.
+instance_id="$(output logs_command | sed -n 's/.*instance_id="\([0-9]*\)".*/\1/p')"
+
+# runtime_log: the runtime's latest start, exit and pairing lines, newest
+# first. Fails when the log can't be read (logging off, no permission).
+# The VM is in the customer's project and logs there; Fireworks' Chronosphere
+# (AGENTS.md) doesn't receive or serve its logs, so Cloud Logging is the only
+# place to read them.
+runtime_log() {
+  [ -n "$instance_id" ] || return 1
+  gcloud logging read "resource.type=\"gce_instance\" AND resource.labels.instance_id=\"$instance_id\" AND (\"serving: Temporal on\" OR \"fireside-runtime:\" OR \"fireside://connect\")" \
+    --project "$project" --freshness 30d --order desc --limit 50 --format='value(textPayload,jsonPayload.message)' 2>"$scratch/logging.err"
+}
+# runtime_state: running, exited (the runtime stopped since its last start),
+# none (no start logged yet), or unreadable.
+runtime_state() {
+  local log latest
+  log="$(runtime_log)" || { echo unreadable; return; }
+  latest="$(printf '%s\n' "$log" | grep -m1 -E 'serving: Temporal on|fireside-runtime:' || true)"
+  case "$latest" in
+    *"serving: Temporal on"*) echo running ;;
+    "") echo none ;;
+    *) echo exited ;;
+  esac
+}
+pairing_pin() { runtime_log | grep -o 'fireside://connect[^[:space:]]*' | head -1 | sed -n 's/.*pin=sha256%3A\([0-9a-fA-F]\{64\}\).*/\1/p' | tr 'A-F' 'a-f'; }
+
+# The API, through an IAP tunnel to a free local port. Ready = it completes a
+# TLS handshake, which only the running runtime does.
+lport=$((20000 + RANDOM % 20000))
+open_tunnel() {
+  gcloud compute start-iap-tunnel "$instance" "$api_port" --local-host-port="localhost:$lport" \
+    --zone "$zone" --project "$project" >"$scratch/tunnel.log" 2>&1 &
+  tunnel_pid=$!
+  local n=0
+  while [ $n -lt 30 ]; do
+    if grep -q "Listening on port" "$scratch/tunnel.log"; then return 0; fi
+    kill -0 "$tunnel_pid" 2>/dev/null || break
+    sleep 1
+    n=$((n + 1))
+  done
+  kill "$tunnel_pid" 2>/dev/null || true
+  tunnel_pid=""
+  return 1
+}
+server_cert() {
+  openssl s_client -connect "127.0.0.1:$lport" -servername "$api_hostname" </dev/null 2>/dev/null |
+    openssl x509 -outform PEM 2>/dev/null
+}
+
+echo
+echo "Waiting up to $wait_minutes min for the runtime on $instance to start..."
+state="" api_state=""
+deadline=$(($(date +%s) + wait_minutes * 60))
+while :; do
+  state="$(runtime_state)"
+  if [ "$api" = 1 ]; then
+    if [ -n "$tunnel_pid" ] && ! kill -0 "$tunnel_pid" 2>/dev/null; then tunnel_pid=""; fi
+    if [ -z "$tunnel_pid" ] && ! open_tunnel; then
+      # 4003: IAP reached the VM but nothing listens on the port (yet).
+      # Anything else (permissions, a missing firewall rule for IAP) means
+      # the API can't be checked from here.
+      if grep -q "4003" "$scratch/tunnel.log"; then api_state=down; else api_state=unreachable; fi
+    elif server_cert >"$scratch/cert.pem" && [ -s "$scratch/cert.pem" ]; then
+      api_state=up
+      break
+    else
+      api_state=down
+    fi
+  elif [ "$state" = running ]; then
+    break
+  fi
+  [ "$(date +%s)" -lt "$deadline" ] || break
+  sleep 20
+done
+
+ready=0
+if [ "$api" = 1 ] && [ "$api_state" = up ]; then ready=1; fi
+if [ "$api" = 0 ] && [ "$state" = running ]; then ready=1; fi
+if [ "$ready" = 0 ]; then
+  echo
+  if [ "$state" = unreadable ]; then
+    echo "Couldn't read the runtime's log from Cloud Logging, so this can't tell whether it started:"
+    if [ -z "$instance_id" ]; then echo "  cloud_logging is off for this install."; else sed 's/^/  /' "$scratch/logging.err"; fi
+  fi
+  if [ "$api_state" = unreachable ]; then
+    echo "Couldn't open an IAP tunnel to $instance:$api_port, so this can't tell whether the API is up:"
+    sed 's/^/  /' "$scratch/tunnel.log"
+    echo "  The tunnel needs roles/iap.tunnelResourceAccessor and $iap_range in api_source_ranges."
+  fi
+  case "$state" in
+    running) echo "The runtime started (its log says so), but its API did not answer through the tunnel: check that api_source_ranges has $iap_range." ;;
+    unreadable) [ "$api_state" != down ] || echo "The API did not answer through the tunnel within $wait_minutes min." ;;
+    exited) echo "The runtime started and then stopped; its log says why: terraform output -raw logs_command" ;;
+    none)
+      wif="$(terraform output -json wif_identity)"
+      cat <<EOF
+The runtime has not started yet. Usually this means Fireworks has not bound
+the VM's identity to account "$account". Send your Fireworks contact this
+identity:
+
+$wif
+
+The runtime starts by itself once the binding is active.
+EOF
+      ;;
+  esac
+  cat <<EOF
+
+Rerun this script (nothing changes) to wait again, or read the boot log:
+  $boot_log
+EOF
+  exit 0
+fi
+
+echo
+echo "The runtime is up on $instance."
+if [ "$api" = 0 ]; then
+  echo "Submit a job by writing <artifact_root>/<job_id>/job.json; artifact_root: $(output artifact_root)"
+  exit 0
+fi
+
+# Verify the certificate the API served against the pin the runtime logged
+# (a channel you already trust: your project's Cloud Logging), then keep it
+# as a CA file: it is self-signed and can vouch for nothing else.
+ca="$PWD/fireside-ca.pem"
+pin="$(pairing_pin || true)"
+got="$(openssl x509 -in "$scratch/cert.pem" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
+verified=0
+if [ -n "$pin" ] && [ "$pin" = "$got" ]; then
+  verified=1
+elif [ -n "$pin" ]; then
+  die "the API's certificate ($got) is not the one the runtime logged ($pin): something between here and the runtime answered. Don't send it credentials."
+fi
+# The pin proves which certificate this is, not that it names the API's host:
+# the runtime keeps the certificate it made on its work disk when the name
+# changes (a new one would break every pinned client), so after a rename
+# curl and firectl would refuse it.
+cert_names() {
+  openssl x509 -in "$1" -noout -text | sed -n '/Subject Alternative Name/{n;p;}' | tr ',' '\n' | sed -n 's/^ *DNS://p'
+}
+names_host() {
+  local n
+  while read -r n; do
+    [ "$n" != "$2" ] || return 0
+    case "$n" in "*."*) [ "${n#\*.}" != "${2#*.}" ] || return 0 ;; esac
+  done < <(cert_names "$1")
+  return 1
+}
+if ! names_host "$scratch/cert.pem" "$api_hostname"; then
+  names="$(cert_names "$scratch/cert.pem" | paste -sd ' ' -)"
+  if [ -n "$(get api_tls_secret || true)" ]; then
+    die "the certificate in api_tls_secret names ${names:-no host}, not $api_hostname: add a version to that secret with a certificate for $api_hostname, then rerun this script."
+  fi
+  die "the API's certificate names ${names:-no host}, not $api_hostname, so curl and firectl will refuse it. The runtime keeps its certificate when the API's name changes. To make one for $api_hostname, delete it on the VM and restart the runtime:
+  gcloud compute ssh $instance --zone $zone --project $project --tunnel-through-iap --command 'sudo rm -rf /mnt/disks/$instance-work/temporal/api-tls && sudo systemctl restart $instance.service'
+Then rerun this script (nothing changes) to verify and save the new certificate. Clients that pinned the old one must pair again."
+fi
+[ "$verified" = 0 ] || cp "$scratch/cert.pem" "$ca"
+cat <<EOF
+
+Use the API from this machine:
+  1. Once, add this line to /etc/hosts (firectl can't set the TLS server name):
+       127.0.0.1 $api_hostname
+  2. In another terminal, keep a tunnel open:
+       gcloud compute start-iap-tunnel $instance $api_port --local-host-port=localhost:$api_port --zone $zone --project $project
+EOF
+if [ "$verified" = 0 ]; then
+  cat <<EOF
+  3. Verify the API's certificate before sending it a credential. Its pin is
+     in the runtime's log (pin=sha256%3A<hex>, in the fireside://connect link):
+       terraform output -raw logs_command   # run that, and find fireside://connect
+     Then fetch the certificate through the tunnel, check that its SHA-256 is
+     that pin, and save it:
+       openssl s_client -connect 127.0.0.1:$api_port -servername $api_hostname </dev/null | openssl x509 >fireside-ca.pem
+       openssl x509 -in fireside-ca.pem -noout -fingerprint -sha256
+     Only if they match, use fireside-ca.pem as below.
+EOF
+else
+  echo "  3. The API's certificate matched the pin in the runtime's log: saved as $ca."
+fi
+if [ "$api_auth" = fireworks ]; then
+  cat <<EOF
+  4. Sign in (as an $api_auth_role of "$account") and call it, trusting only that certificate:
+       firectl signin --account-id $account
+       SSL_CERT_FILE=$ca firectl --server $api_hostname:$api_port --account-id $account list datasets
+       curl --cacert $ca -H "Authorization: Bearer \$(firectl token)" $api_url/v1/runtime
+     (SSL_CERT_FILE works on Linux, Cloud Shell included; on macOS add the certificate to your keychain instead.)
+EOF
+else
+  cat <<EOF
+  4. api_auth is key: the API accepts only the runtime's own Fireworks key,
+     which never leaves the VM, so nothing on this machine can call it. To
+     sign in with firectl instead, rerun with --api-auth fireworks --replace.
+EOF
+fi

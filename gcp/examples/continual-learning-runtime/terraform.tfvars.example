@@ -1,0 +1,37 @@
+project_id = "customer-training-project"
+region     = "us-central1"
+zone       = "us-central1-a"
+name       = "fireside-cl"
+
+# Replace both example digests with qualified images. The private job image
+# must contain the CL adapter and offline assets; this root never builds it.
+runtime_image = "us-docker.pkg.dev/customer-training-project/fireside/runtime@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+job_image     = "us-docker.pkg.dev/customer-training-project/private/cl@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+image_repositories = [
+  { project = "customer-training-project", location = "us", name = "fireside" },
+  { project = "customer-training-project", location = "us", name = "private" },
+]
+fireworks_account_id = "customer-account"
+
+# Populate from a reviewed, already-uploaded credential-free config. Obtain its
+# GCS generation with `gcloud storage objects describe gs://... --format=value(generation)`
+# and the raw byte hash with `sha256sum config.json` before uploading those bytes.
+config_ref = {
+  uri        = "gs://customer-cl-data/configs/run-001.json"
+  generation = "1795000000000000"
+  sha256     = "3333333333333333333333333333333333333333333333333333333333333333"
+}
+run_id       = "run-001"
+run_uri      = "gs://customer-cl-data/runs/run-001"
+snapshot_uri = "gs://customer-cl-data/snapshots/run-001"
+
+dataset_prefixes = ["gs://customer-cl-data/inputs/"]
+state_prefixes = [
+  "gs://customer-cl-data/runs/run-001/",
+  "gs://customer-cl-data/snapshots/run-001/",
+]
+job_submitters = ["group:cl-researchers@example.com"]
+
+# Optional proxy: its origin must also be admitted here and in the pinned config.
+# fireworks_base_url = "https://fireworks-proxy.customer.example"
+# allowed_api_origins = ["https://fireworks-proxy.customer.example"]

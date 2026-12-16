@@ -87,3 +87,14 @@ output "key_renewal" {
     env   = module.host.key_env
   }
 }
+
+output "host_files" {
+  description = "Every file the VM's user data writes, by path (runtime_host files): what a calling module's tests check the host gets."
+  value       = module.host.files
+  sensitive   = true
+}
+
+output "verifies_release_images" {
+  description = "Whether the VM checks its release images against the release's signed manifest before it starts them: releases are signed (runtime_host's signing.env) and allow_unsigned_images is off. Then the VM needs release_manifest, or a VM image that carries it, to start."
+  value       = module.host.release_signing_mode != "" && !var.allow_unsigned_images
+}

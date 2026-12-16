@@ -13,15 +13,19 @@
 #   STATE_PREFIX   the state's folder in it          fireside
 #   STATE_LOCATION where a new state bucket lives    terraform.tfvars' region
 #   AUTO_APPROVE   1: apply the plan without asking  ask
+#   FIREWORKS_API_KEY  optional, with release_images = oidc: an API key of
+#                  fireworks_account_id, to check access first; not saved
 #   APPLY_PROGRESS a file that records how far apply got: "started" once the
 #                  approved plan starts applying, "applied" once it has
 #                  (install.sh reads it to tell a declined apply from one
 #                  that changed something)           unset
 #
 # apply shows Terraform's plan and applies that saved plan once you type yes.
-# It reads terraform.tfvars and fireside-release.json from this directory, and
-# checks that Terraform's credentials may use the release's VM image before
-# Terraform runs.
+# It reads terraform.tfvars and fireside-release.json from this directory and,
+# before Terraform runs, checks access to the release's images: with
+# release_images = oidc (the default), that Fireworks entitles
+# fireworks_account_id to pull them (only with FIREWORKS_API_KEY set), or with
+# vm_image, that Terraform's credentials may use its VM image.
 # After an apply it keeps a copy of terraform.tfvars next to the state (it
 # holds no secret), and a later session without one starts from that copy.
 set -euo pipefail
@@ -32,7 +36,23 @@ action="${1:-}"
 case "$action" in plan | apply) ;; *) die "usage: $0 plan | apply" ;; esac
 
 command -v gcloud >/dev/null || die "needs gcloud (Cloud Shell has it)"
-command -v terraform >/dev/null || die "needs terraform (Cloud Shell has it)"
+# How to install Terraform on Cloud Shell (Debian or Ubuntu); elsewhere, see
+# https://developer.hashicorp.com/terraform/install.
+# shellcheck disable=SC2016 # printed for the user to run: $(...) stays as is
+install_terraform='install Terraform, then run this again. On Cloud Shell:
+
+  wget -O- https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+  echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+  sudo apt update && sudo apt install -y terraform
+  terraform version
+
+Elsewhere: https://developer.hashicorp.com/terraform/install'
+command -v terraform >/dev/null || die "needs Terraform: $install_terraform"
+# Cloud Shell no longer ships Terraform: its `terraform` only prints how to
+# install it, and exits 0. Ask for the version as JSON, which only Terraform
+# prints, before anything reads its output.
+grep -q '"terraform_version"' <<<"$(terraform version -json 2>/dev/null)" ||
+  die "needs Terraform: the terraform here isn't Terraform (Cloud Shell's only prints how to install it). $install_terraform"
 [ -n "$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null)" ] ||
   die "not signed in: run gcloud auth login, then gcloud auth application-default login"
 gcloud auth application-default print-access-token >/dev/null 2>&1 ||
@@ -254,51 +274,198 @@ manifest="${manifest:-fireside-release.json}"
 [ -f "$manifest" ] ||
   die "no $manifest here: download the release's fireside-release.json, or set release_manifest in terraform.tfvars"
 
-# The VM boots the release's Compute Engine image, which Fireworks shares with
-# each customer's principal (cd_rom_share_release.yml). Before apply creates
-# anything, check that Terraform's own credentials (Application Default
-# Credentials, or GOOGLE_OAUTH_ACCESS_TOKEN when set: a token or a file holding
-# one, as the Google provider reads them) may use it:
-# compute.images.useReadOnly, what creating the VM's disk from it needs.
-vm_image="$(python3 -c 'import json, re, sys
+# How the VM gets the release's images (main.tf release_images).
+release_images="$(tfvar release_images)" || die "can't read release_images (above)"
+release_images="${release_images:-oidc}"
+case "$release_images" in vm_image | oidc) ;; *) die "release_images is vm_image or oidc, not $release_images" ;; esac
+
+# release_images = oidc: the VM pulls the release images with a Fireworks OIDC
+# token for fireworks_account_id. Before apply creates anything, do what the
+# VM will: ask Fireworks for that token with your API key (FIREWORKS_API_KEY),
+# exchange it at Google STS, and read the release's runtime image by digest.
+# A refusal at any step means the account isn't entitled to Fireside (yet).
+# Nothing is kept: the tokens live in a private directory removed afterwards
+# (on an interrupt too), and go to curl on stdin or from files, never in an
+# argument or the log. The token is only ever sent to Fireworks' release
+# registry, us-docker.pkg.dev/fw-fireside-images (main.tf checks the same):
+# a manifest naming another registry is refused before anything is minted.
+check_oidc_access() {
+  local account api runtime work status message host path
+  account="$(tfvar fireworks_account_id)" || die "can't read fireworks_account_id (above)"
+  [ -n "$account" ] || die "set fireworks_account_id in terraform.tfvars"
+  # The check is optional: without a key, install and let the VM find out.
+  if [ -z "${FIREWORKS_API_KEY:-}" ]; then
+    echo "Not checking that Fireside is enabled for account $account (no FIREWORKS_API_KEY). If it isn't, the runtime won't start; to check first, export FIREWORKS_API_KEY=<an API key for account $account> and run this again." >&2
+    return 0
+  fi
+  runtime="$(python3 -c 'import json, re, sys
+ref = json.load(open(sys.argv[1]))["images"]["fireside-runtime"]["ref"]
+assert re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?/[^@\s]+@sha256:[a-f0-9]{64}", ref)
+print(ref)' "$manifest" 2>/dev/null)" ||
+    die "$manifest has no valid images.fireside-runtime.ref: use the release's own fireside-release.json"
+  [[ "$runtime" =~ ^us-docker\.pkg\.dev/fw-fireside-images/[a-z0-9-]+/[^/@]+@sha256:[a-f0-9]{64}$ ]] ||
+    die "$manifest's runtime image $runtime isn't in Fireworks' release registry (us-docker.pkg.dev/fw-fireside-images), so no Fireside token is sent to it: use the release's own fireside-release.json"
+  api="${FIREWORKS_API_URL:-https://api.fireworks.ai}"
+  api="${api%/}"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/fireside-access.XXXXXX")"
+  chmod 700 "$work"
+  # shellcheck disable=SC2064 # expanded now: $work is local to this function.
+  trap "rm -rf '$work'" EXIT
+  local net=(--connect-timeout 10 --max-time 60)
+
+  # 1. Fireworks: a token for this account, for the Fireside install.
+  status="$(printf 'header = "Authorization: Bearer %s"\n' "$FIREWORKS_API_KEY" |
+    curl -sS "${net[@]}" -K - -X POST -H 'Content-Type: application/json' \
+      --data '{"purpose":"WORKLOAD_IDENTITY_TOKEN_PURPOSE_FIRESIDE_INSTALL"}' -o "$work/mint" -w '%{http_code}' \
+      "$api/v1/accounts/$account:generateWorkloadIdentityToken" 2>"$work/err")" || status=000
+  message="$(python3 -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("message", ""))' "$work/mint" 2>/dev/null || true)"
+  case "$status" in
+    200) ;;
+    401) rm -rf "$work"; die "Fireworks didn't accept FIREWORKS_API_KEY (HTTP 401${message:+: $message}): use an API key of account $account" ;;
+    403) rm -rf "$work"; die "not entitled: Fireworks won't issue a Fireside token for account $account (HTTP 403${message:+: $message}). Ask Fireworks to enable Fireside for the account, then run this again." ;;
+    404) rm -rf "$work"; die "Fireworks has no account $account (HTTP 404): check fireworks_account_id" ;;
+    000) message="$(tail -n 1 "$work/err")"; rm -rf "$work"; die "couldn't reach $api to check Fireside access (${message:-network failure}, not a denial); run this again" ;;
+    *) rm -rf "$work"; die "couldn't check Fireside access: $api returned HTTP $status${message:+ ($message)}, not a denial; run this again" ;;
+  esac
+  python3 -c 'import json, sys
+m = json.load(open(sys.argv[1]))
+open(sys.argv[2], "w").write(m["token"])
+assert m["audience"].startswith("//iam.googleapis.com/")
+print(m["audience"])' "$work/mint" "$work/token" >"$work/audience" 2>/dev/null ||
+    { rm -rf "$work"; die "Fireworks' answer had no Fireside token and audience; run this again, or contact Fireworks"; }
+
+  # 2. Google STS: the token for an access token on Fireworks' provider.
+  status="$(curl -sS "${net[@]}" -X POST -o "$work/sts" -w '%{http_code}' \
+    --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+    --data-urlencode "audience=$(cat "$work/audience")" \
+    --data-urlencode "scope=https://www.googleapis.com/auth/cloud-platform" \
+    --data-urlencode "requested_token_type=urn:ietf:params:oauth:token-type:access_token" \
+    --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+    --data-urlencode "subject_token@$work/token" \
+    "${GOOGLE_STS_URL:-https://sts.googleapis.com/v1/token}" 2>"$work/err")" || status=000
+  if [ "$status" != 200 ]; then
+    message="$(python3 -c 'import json, sys
+e = json.load(open(sys.argv[1]))
+print(e.get("error", ""), e.get("error_description", ""))' "$work/sts" 2>/dev/null || tail -n 1 "$work/err")"
+    rm -rf "$work"
+    case "$status" in
+      400 | 401 | 403) die "not entitled: Google STS refused account $account's Fireside token (HTTP $status: $message). Fireworks' access for the account isn't active yet; contact Fireworks." ;;
+      *) die "couldn't exchange the Fireside token at Google STS (HTTP $status: $message), not a denial; run this again" ;;
+    esac
+  fi
+  python3 -c 'import json, sys
+open(sys.argv[2], "w").write(json.load(open(sys.argv[1]))["access_token"])' "$work/sts" "$work/access" 2>/dev/null ||
+    { rm -rf "$work"; die "Google STS returned no access token; run this again"; }
+
+  # 3. The registry: the release's runtime image, by digest.
+  host="${runtime%%/*}" path="${runtime#*/}"
+  status="$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$work/access")" |
+    curl -sS "${net[@]}" -K - --head -o /dev/null -w '%{http_code}' \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+      "https://$host/v2/${path%@*}/manifests/${path##*@}" 2>"$work/err")" || status=000
+  message="$(tail -n 1 "$work/err")"
+  rm -rf "$work"
+  trap - EXIT
+  case "$status" in
+    200) echo "Fireside is enabled for account $account: the release images in $host are readable" ;;
+    401 | 403) die "not entitled: $host refused account $account's Fireside token for $runtime (HTTP $status). Contact Fireworks." ;;
+    404) die "$runtime isn't in the release registry (HTTP 404): use the release's own fireside-release.json" ;;
+    *) die "couldn't read $runtime to check Fireside access (HTTP $status${message:+, $message}), not a denial; run this again" ;;
+  esac
+}
+
+# release_images = oidc on a signed release: the VM checks its images against
+# the release's signed manifest and won't start them without it, so stop
+# before anything is created (main.tf refuses the same plan). signing.env is
+# runtime_host's, as the VM gets it: ../../common/runtime_host in this
+# repository, ../../modules/runtime-host in a release package.
+check_signed_manifest() {
+  local signing_env mode signed
+  for signing_env in ../../common/runtime_host/release-signing/signing.env \
+    ../../modules/runtime-host/release-signing/signing.env; do
+    [ -f "$signing_env" ] && break
+  done
+  [ -f "$signing_env" ] || die "can't find runtime_host's release-signing/signing.env beside this quickstart: run it from the release package or repository it came in"
+  mode="$(sed -n 's/^SIGNING_MODE=//p' "$signing_env")"
+  [ -n "$mode" ] || return 0
+  # main.tf's default: sbom/ at the top of the package or install repository.
+  signed="$(tfvar signed_release_manifest)" || die "can't read signed_release_manifest (above)"
+  signed="${signed:-../../../sbom/fireside-release.json}"
+  # Terraform's file functions expand a leading ~/; so does this check.
+  case "$signed" in \~/*) signed="$HOME${signed:1}" ;; esac
+  if [ ! -f "$signed" ] || [ ! -f "$signed.sigstore.json" ]; then
+    die "release_images = oidc: this release is signed ($mode), and the VM won't start images it can't check against the release's signed manifest, but $signed and $signed.sigstore.json aren't both there. Set signed_release_manifest in terraform.tfvars to the release's signed fireside-release.json, with its .sigstore.json beside it: both are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository. Nothing was created."
+  fi
+}
+
+if [ "$release_images" = oidc ]; then
+  check_signed_manifest
+  check_oidc_access
+else
+  # The VM boots the release's Compute Engine image, which Fireworks shares with
+  # each customer's principal (cd_rom_share_release.yml). Before apply creates
+  # anything, check that Terraform's own credentials (Application Default
+  # Credentials, or GOOGLE_OAUTH_ACCESS_TOKEN when set: a token or a file holding
+  # one, as the Google provider reads them) may use it:
+  # compute.images.useReadOnly, what creating the VM's disk from it needs.
+  vm_image="$(python3 -c 'import json, re, sys
 g = json.load(open(sys.argv[1]))["vm_images"]["gcp"]
 assert re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", g["project"]) and re.fullmatch(r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?", g["image"])
 print(g["project"] + " " + g["image"])' "$manifest" 2>/dev/null)" ||
-  die "$manifest has no valid vm_images.gcp: use the release's own fireside-release.json"
-read -r image_project image_name <<<"$vm_image"
-image="projects/$image_project/global/images/$image_name"
-token="${GOOGLE_OAUTH_ACCESS_TOKEN:-$(gcloud auth application-default print-access-token 2>/dev/null)}" ||
-  die "Terraform has no credentials: run gcloud auth application-default login"
-# Like the provider, read GOOGLE_OAUTH_ACCESS_TOKEN that names a file (a
-# leading ~ is your home) as that file's contents.
-if [ -n "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]; then
-  token_file="$token"
-  case "$token_file" in \~ | \~/*) token_file="$HOME${token_file:1}" ;; esac
-  if [ -e "$token_file" ]; then
-    token="$(<"$token_file")" || die "can't read the token file GOOGLE_OAUTH_ACCESS_TOKEN names"
+    die "$manifest has no valid vm_images.gcp: use the release's own fireside-release.json"
+  read -r image_project image_name <<<"$vm_image"
+  image="projects/$image_project/global/images/$image_name"
+  token="${GOOGLE_OAUTH_ACCESS_TOKEN:-$(gcloud auth application-default print-access-token 2>/dev/null)}" ||
+    die "Terraform has no credentials: run gcloud auth application-default login"
+  # Like the provider, read GOOGLE_OAUTH_ACCESS_TOKEN that names a file (a
+  # leading ~ is your home) as that file's contents.
+  if [ -n "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]; then
+    token_file="$token"
+    case "$token_file" in \~ | \~/*) token_file="$HOME${token_file:1}" ;; esac
+    if [ -e "$token_file" ]; then
+      token="$(<"$token_file")" || die "can't read the token file GOOGLE_OAUTH_ACCESS_TOKEN names"
+    fi
   fi
-fi
-[ -n "$token" ] || die "Terraform has no credentials: run gcloud auth application-default login"
-# The token goes to curl on stdin, never in an argument or the log.
-if ! answer="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-  curl -sS -K - -X POST -H 'Content-Type: application/json' \
-    --data '{"permissions":["compute.images.useReadOnly"]}' -w '\n%{http_code}' \
-    "https://compute.googleapis.com/compute/v1/$image/testIamPermissions" 2>&1)"; then
-  die "couldn't check access to the release's VM image $image (network or API failure, not a denial): $(tail -n 1 <<<"$answer"); run this again"
-fi
-unset token
-status="$(tail -n 1 <<<"$answer")"
-body="$(sed '$d' <<<"$answer")"
-case "$status" in
-  200)
-    grep -q '"compute.images.useReadOnly"' <<<"$body" ||
-      die "Terraform's credentials can see the release's VM image $image but may not use it (compute.images.useReadOnly).
+  [ -n "$token" ] || die "Terraform has no credentials: run gcloud auth application-default login"
+  # The token goes to curl on stdin, never in an argument or the log.
+  if ! answer="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+    curl -sS -K - -X POST -H 'Content-Type: application/json' \
+      --data '{"permissions":["compute.images.useReadOnly"]}' -w '\n%{http_code}' \
+      "https://compute.googleapis.com/compute/v1/$image/testIamPermissions" 2>&1)"; then
+    die "couldn't check access to the release's VM image $image (network or API failure, not a denial): $(tail -n 1 <<<"$answer"); run this again"
+  fi
+  status="$(tail -n 1 <<<"$answer")"
+  body="$(sed '$d' <<<"$answer")"
+  # testIamPermissions on an image answers only a caller with compute.images.list
+  # on the image's project, which a share of one image (roles/compute.imageUser
+  # on that image, cd_rom_share_release.yml) never gives: such a caller gets 403
+  # even though it may use the image. Then read the image itself, which that
+  # share allows (compute.images.get) and an unshared image refuses.
+  if [ "$status" = 403 ]; then
+    if ! answer="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+      curl -sS -K - -o /dev/null -w '%{http_code}' \
+        "https://compute.googleapis.com/compute/v1/$image" 2>&1)"; then
+      die "couldn't check access to the release's VM image $image (network or API failure, not a denial): $(tail -n 1 <<<"$answer"); run this again"
+    fi
+    status="$(tail -n 1 <<<"$answer")"
+    # A 200 here proves compute.images.get only, not useReadOnly: count it as
+    # a grant because the share's role (roles/compute.imageUser) has both. A
+    # caller with get alone would pass and fail later in Terraform's disk create.
+    [ "$status" != 200 ] || body='{"permissions": ["compute.images.useReadOnly"]}'
+  fi
+  unset token
+  case "$status" in
+    200)
+      grep -q '"compute.images.useReadOnly"' <<<"$body" ||
+        die "Terraform's credentials can see the release's VM image $image but may not use it (compute.images.useReadOnly).
 Fireworks shares each release's image with the account or group that deploys it. Send Fireworks the principal you deploy as (the account of gcloud auth application-default login, or a group such as group:ml-platform@example.com) and run this again." ;;
-  403 | 404)
-    die "Terraform's credentials can't use the release's VM image $image (HTTP $status: not shared with you, or no such image).
+    403 | 404)
+      die "Terraform's credentials can't use the release's VM image $image (HTTP $status: not shared with you, or no such image).
 Fireworks shares each release's image with the account or group that deploys it. Send Fireworks the principal you deploy as (the account of gcloud auth application-default login, or a group such as group:ml-platform@example.com) and run this again." ;;
-  *) die "couldn't check access to the release's VM image $image (HTTP $status from the Compute API, not a denial); run this again" ;;
-esac
+    *) die "couldn't check access to the release's VM image $image (HTTP $status from the Compute API, not a denial); run this again" ;;
+  esac
+fi
 
 # The state bucket's location when new: the region, not the US multi-region,
 # since org location policies (gcp.resourceLocations) often refuse multi-regions.

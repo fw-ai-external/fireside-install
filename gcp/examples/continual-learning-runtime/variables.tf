@@ -206,3 +206,9 @@ variable "credential_refresh_minutes" {
   type        = number
   default     = 15
 }
+
+variable "allow_unsigned_images" {
+  description = "Start runtime_image and job_image although no signed Fireside release lists them (ALLOW_UNSIGNED_IMAGES=1; release-signing/verify-release.sh). The private CL adapter image is in no signed release, so the runtime refuses to start without this. It skips the release signature check for both images; the digests you pin are then the only check."
+  type        = bool
+  default     = false
+}

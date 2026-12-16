@@ -34,6 +34,17 @@ variable "subnetwork" {
   type        = string
 }
 
+variable "network" {
+  description = "Self link of the subnet's VPC network, when the same configuration creates the subnet (infra/gcp/network's network_self_link output). The API's firewall rule goes in it, and the subnet isn't read at plan time, when on a fresh install it doesn't exist yet. Null: read from the subnet, which must already exist (your VPC, or a Shared VPC's)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.network == null || can(regex("projects/[^/]+/global/networks/[^/]+$", var.network))
+    error_message = "network is a VPC's self link, projects/<p>/global/networks/<n>."
+  }
+}
+
 variable "vm_image" {
   description = "A Fireside Compute Engine image (infra/common/vm_image), from the release manifest's vm_images.gcp, as projects/<project>/global/images/<image>: Container-Optimized OS with the release's images. The VM boots it and pulls nothing; runtime_image and job_image default to the images it carries. Null: runtime_image and job_image are required, and the VM boots cos_image."
   type        = string
@@ -268,6 +279,12 @@ variable "service_account_email" {
   }
 }
 
+variable "fireside_registry" {
+  description = "The Fireside release registry (us-docker.pkg.dev/fw-fireside-images/fireside for a release). Images under it are pulled with a Fireworks OIDC token for fireworks_account_id instead of the VM's service account, so no IAM grant on our registry is needed; the account needs Fireside enabled at Fireworks. Null: every image is pulled as the VM's service account (image_repositories)."
+  type        = string
+  default     = null
+}
+
 variable "wif_audience" {
   description = "Audience of the VM's ID token: the one in its binding at Fireworks."
   type        = string
@@ -411,4 +428,19 @@ variable "allow_unsigned_images" {
   description = "Start images that no signed Fireside release lists (release-signing/verify-release.sh). For development and release e2e runs of candidate images only."
   type        = bool
   default     = false
+}
+
+variable "release_manifest" {
+  description = "The release's signed fireside-release.json and its bundle (.sigstore.json), as text, when vm_image is not a Fireside VM image (which carries them): the host verifies the images it pulls against this. Null: the VM image's copy."
+  type = object({
+    manifest = string
+    bundle   = string
+  })
+  default = null
+}
+
+variable "cosign_mirror" {
+  description = "Repository holding the release verifier's image under signing.env's digest, for example <release registry>/cosign, for a VM whose image doesn't carry the verifier. Null: the verifier's own registry."
+  type        = string
+  default     = null
 }

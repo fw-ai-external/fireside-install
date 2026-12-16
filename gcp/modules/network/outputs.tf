@@ -3,6 +3,16 @@ output "network" {
   value       = google_compute_network.this.id
 }
 
+# Built from the inputs, like subnetwork below, so runtime-vm can tell at plan
+# time that it was given the network and need not read the subnet, which on a
+# fresh install doesn't exist until apply.
+output "network_self_link" {
+  description = "The VPC's self link, built like subnetwork's. Pass it to runtime-vm's network."
+  value       = "https://www.googleapis.com/compute/v1/projects/${var.project_id}/global/networks/${var.name}"
+
+  depends_on = [google_compute_network.this]
+}
+
 # Built from the inputs, not read from the resource, so the value is known at
 # plan time: a module that branches on whether it was given a subnetwork cannot
 # evaluate a value that is unknown until apply, so reading self_link here could

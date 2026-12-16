@@ -39,7 +39,7 @@ done
 
 # Both must be images of a signed release, checked offline against the
 # manifest a Fireside VM image carries (release-signing/verify-release.sh).
-# Until releases are signed this only warns.
+# A failure stops the start.
 bash "$(dirname "$0")/release-signing/verify-release.sh" \
   "${RELEASE_MANIFEST:-/var/lib/fireside/release/fireside-release.json}" "$RUNTIME_IMAGE" "$JOB_IMAGE"
 

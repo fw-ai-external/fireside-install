@@ -11,6 +11,7 @@
 #     [--api-port 8080] [--api-hostname fireside.internal] \
 #     [--api-source-range <cidr>]... [--no-api] \
 #     [--api-auth fireworks|key] [--api-auth-role admin|member] \
+#     [--release-images oidc|vm_image] \
 #     [--replace] [--yes] [--wait-minutes 10] [--plan]
 #
 # Rerunning it upgrades in place (same state bucket). It starts from your
@@ -38,6 +39,15 @@
 # for curl and firectl. The runtime keeps its certificate when the API's name
 # changes; after a rename the script stops and says how to replace it.
 #
+# --release-images: how the VM gets the release's images. oidc, the default
+# on a new install: Container-Optimized OS pulls them with the account's
+# Fireworks login (Fireside must be enabled for the account; export
+# FIREWORKS_API_KEY to have that checked first). vm_image: the VM boots the
+# release's Compute Engine image, which Fireworks shares with you. A rerun
+# keeps what is installed; an install from before oidc was the default keeps
+# vm_image until you pass --release-images oidc (that replaces the VM; its
+# work disk and jobs carry over).
+#
 # --machine-type sizes the runtime VM (CPU and memory; it runs no GPU work).
 # Unset, the VM is e2-standard-4 (4 vCPUs, 16 GB). Changing it on a rerun
 # stops and resizes the VM; its work disk and jobs carry over. GCE resizes
@@ -56,7 +66,7 @@ die() { echo "install.sh: $*" >&2; exit 1; }
 
 project="" account="" region="" zone="" machine_type="" fw_sa="" action="apply"
 api="" api_port="" api_hostname="" wait_minutes=10
-api_auth="" api_auth_role="" replace=0 yes=0
+api_auth="" api_auth_role="" release_images="" replace=0 yes=0
 buckets=() submitters=() api_ranges=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -74,6 +84,7 @@ while [ $# -gt 0 ]; do
     --api-auth) api_auth="$2"; shift 2 ;;
     --api-auth-role) api_auth_role="$2"; shift 2 ;;
     --no-api) api=0; shift ;;
+    --release-images) release_images="$2"; shift 2 ;;
     --replace) replace=1; shift ;;
     --yes) yes=1; shift ;;
     --wait-minutes) wait_minutes="$2"; shift 2 ;;
@@ -118,6 +129,7 @@ if [ -n "$machine_type" ]; then
   esac
 fi
 case "$api_auth" in "" | fireworks | key) ;; *) die "--api-auth is fireworks or key" ;; esac
+case "$release_images" in "" | oidc | vm_image) ;; *) die "--release-images is oidc or vm_image" ;; esac
 case "$api_auth_role" in "" | admin | member) ;; *) die "--api-auth-role is admin or member" ;; esac
 if [ "$api_auth" = fireworks ]; then
   [ "$api" != 0 ] || die "--api-auth fireworks needs the API: drop --no-api"
@@ -301,6 +313,29 @@ drop() {
 flag() { if [ -n "$1" ]; then echo 1; else echo 0; fi; }
 
 want project_id "\"$project\"" 1
+# How the VM gets the release's images, written down either way so a later
+# default can't switch it (and replace the VM) on upgrade. Without the flag,
+# TF_VAR_release_images is what Terraform would use; else a new install takes
+# oidc, and an install from before oidc became the default (none set) ran
+# vm_image: keep that.
+# terraform.tfvars.json and *.auto.tfvars(.json) load after terraform.tfvars,
+# so one that sets release_images would quietly win over the flag: refuse.
+if [ -n "$release_images" ]; then
+  for f in terraform.tfvars.json *.auto.tfvars *.auto.tfvars.json; do
+    [ -f "$f" ] && grep -Eq '(^|[{,])[[:space:]]*"?release_images"?[[:space:]]*[=:]' "$f" &&
+      die "--release-images: $f sets release_images, and Terraform reads it after terraform.tfvars, so the flag would be ignored. Change it there (or remove it) and run this again. Nothing changed."
+  done
+  want release_images "\"$release_images\"" 1
+elif ! has release_images; then
+  # Only when terraform.tfvars doesn't set it: there, it wins over the
+  # environment, which is then never used (nor checked).
+  case "${TF_VAR_release_images:-}" in "" | oidc | vm_image) ;; *) die "TF_VAR_release_images is oidc or vm_image, not $TF_VAR_release_images" ;; esac
+  if [ "$fresh" = 1 ]; then
+    want release_images "\"${TF_VAR_release_images:-oidc}\"" 0
+  else
+    want release_images "\"${TF_VAR_release_images:-vm_image}\"" 0
+  fi
+fi
 if [ -n "$account" ]; then
   want fireworks_account_id "\"$account\"" 1
 else
@@ -571,6 +606,13 @@ $wif
 
 The runtime starts by itself once the binding is active.
 EOF
+      if [ "$(setting release_images terraform.tfvars | unquote || true)" = oidc ] && [ -z "${FIREWORKS_API_KEY:-}" ]; then
+        cat <<EOF
+Or Fireside isn't enabled for account "$account" yet, so the VM can't pull its
+images. To check, export FIREWORKS_API_KEY=<an API key for account $account>
+and rerun; if it isn't enabled, ask your Fireworks contact to enable it.
+EOF
+      fi
       ;;
   esac
   cat <<EOF

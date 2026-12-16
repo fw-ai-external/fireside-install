@@ -39,6 +39,19 @@ IAM authority in each listed repository, including a private repository in a
 different project. Alternatively, its owner can grant the receipt's service
 account reader access separately. Do not make the image repository public.
 
+### Image signatures
+
+A Fireside host starts only images that a signed Fireside release lists, and
+checks them against the release's signed `fireside-release.json` before it
+starts (`release-signing/verify-release.sh`). The private CL adapter image is
+in no signed release, and this preset boots Container-Optimized OS with no
+release manifest, so the runtime refuses to start unless you set
+`allow_unsigned_images = true` (as in `terraform.tfvars.example`). The host
+then logs a warning and skips the signature check for both images. The digests
+you pin in `runtime_image` and `job_image` are what the VM runs, so take them
+only from a reviewed, qualified build. This stays until CL images ship in a
+signed release.
+
 ## Install
 
 1. Copy this root into the customer's infrastructure repository, pin its module

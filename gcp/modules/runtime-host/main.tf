@@ -56,6 +56,18 @@ locals {
   # the workload from this file (and, for both, BATCH_JOB_IMAGE).
   vm_image_env = var.runtime_image == null ? "/var/lib/fireside/images-${var.workload}.env" : null
 
+  # The signed release a host without a Fireside VM image verifies its
+  # images against (prepare.sh, both.sh); the bundle sits beside it.
+  release_manifest_path = "${local.config_dir}/release/fireside-release.json"
+
+  # verify-release.sh runs signing.env's COSIGN_IMAGE. With cosign_mirror,
+  # the rendered copy names the mirror under the same digest: the script is
+  # unchanged, so AWS user data (16 KB cap) is too.
+  signing_env  = file("${path.module}/release-signing/signing.env")
+  cosign_image = regex("(?m)^COSIGN_IMAGE=([^\n]*@sha256:[a-f0-9]{64})$", local.signing_env)[0]
+  signing_env_rendered = var.cosign_mirror == null ? local.signing_env : replace(local.signing_env,
+  "COSIGN_IMAGE=${local.cosign_image}", "COSIGN_IMAGE=${var.cosign_mirror}@${split("@", local.cosign_image)[1]}")
+
   # Renews the key (key_timer output).
   key_timer = <<-EOT
     [Unit]
@@ -113,6 +125,14 @@ locals {
       LOG_STATE_DIR   = local.log_state_dir
     } : {},
     var.allow_unsigned_images ? { ALLOW_UNSIGNED_IMAGES = "1" } : {},
+    # The release registry login (scripts/fireside-registry-login.sh).
+    var.fireside_registry != null ? {
+      FIRESIDE_REGISTRY    = var.fireside_registry
+      FIREWORKS_ACCOUNT_ID = var.fireworks_account_id
+      FIREWORKS_API_URL    = coalesce(var.fireworks_base_url, "https://api.fireworks.ai")
+    } : {},
+    # Without a Fireside VM image: the signed release from the user data.
+    var.release_manifest != null ? { RELEASE_MANIFEST = local.release_manifest_path } : {},
     var.host_env,
   )
 
@@ -190,8 +210,12 @@ locals {
   # (scripts/console.sh): the only place to read why a start failed.
   console = "${local.config_dir}/console.sh"
 
-  pre_start = join("", concat([for script in sort(keys(var.pre_start_scripts)) :
-    "ExecStartPre=/bin/bash ${local.console} ${local.config_dir}/${script}\n"
+  # The release registry login first: a cloud's own login in
+  # pre_start_scripts skips the images it covers.
+  pre_start = join("", concat(
+    var.fireside_registry != null ? ["ExecStartPre=/bin/bash ${local.console} ${local.config_dir}/fireside-registry-login.sh\n"] : [],
+    [for script in sort(keys(var.pre_start_scripts)) :
+      "ExecStartPre=/bin/bash ${local.console} ${local.config_dir}/${script}\n"
     ], local.api_tls_yours ? ["ExecStartPre=/bin/bash ${local.console} ${local.config_dir}/install-api-tls.sh\n"] : [],
   ))
 
@@ -280,14 +304,19 @@ locals {
       "${local.config_dir}/console.sh"  = file("${path.module}/scripts/console.sh")
       # The trust anchor and verifier for signed releases (prepare.sh).
       "${local.config_dir}/release-signing/verify-release.sh" = file("${path.module}/release-signing/verify-release.sh")
-      "${local.config_dir}/release-signing/signing.env"       = file("${path.module}/release-signing/signing.env")
+      "${local.config_dir}/release-signing/signing.env"       = local.signing_env_rendered
       "${local.config_dir}/fetch-api-key.sh"                  = file("${path.module}/scripts/fetch-api-key.sh")
       "${local.config_dir}/identity-token.sh"                 = var.identity_token_script
     },
     { for script, content in var.pre_start_scripts : "${local.config_dir}/${script}" => content },
+    var.fireside_registry != null ? { "${local.config_dir}/fireside-registry-login.sh" = file("${path.module}/scripts/fireside-registry-login.sh") } : {},
     local.archive_logs ? { "${local.config_dir}/archive-logs.sh" = file("${path.module}/scripts/archive-logs.sh") } : {},
     # With trust_root_in_image, verify-release.sh reads the VM image's copy.
     { for f in ["trusted_root.json", "cosign.pub"] : "${local.config_dir}/release-signing/${f}" => file("${path.module}/release-signing/${f}") if fileexists("${path.module}/release-signing/${f}") && !(var.trust_root_in_image && f == "trusted_root.json") },
+    var.release_manifest != null ? {
+      (local.release_manifest_path)                  = var.release_manifest.manifest
+      "${local.release_manifest_path}.sigstore.json" = var.release_manifest.bundle
+    } : {},
     var.extra_ca_pem != null ? { "${local.config_dir}/extra-ca.pem" = var.extra_ca_pem } : {},
     # Only with an egress proxy: on AWS user_data is capped at 16 KB (gzipped).
     var.egress_proxy != null ? { "${local.config_dir}/egress-firewall.sh" = file("${path.module}/scripts/egress-firewall.sh") } : {},

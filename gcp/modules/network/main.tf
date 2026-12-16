@@ -115,7 +115,19 @@ locals {
   # each term a list of atoms of which one must, so the tests can evaluate
   # exactly what the proxy is given (tests/network.tftest.hcl).
   api_allowlist = jsondecode(file("${path.module}/allowlist.json"))
-  api_rules = [for r in local.api_allowlist.rules : {
+  # Requests only the runtime host sends, never a job: kept out of
+  # allowlist.json, which the gate on the VM also enforces for the jobs, so
+  # job permissions don't change. A rule here admits the host alone because
+  # jobs reach the proxy only through the gate: runtime_host's
+  # egress-firewall.sh drops traffic to the proxy from GATE_SUBNET, the Docker
+  # network jobs run on. It drops nothing from other Docker networks (the
+  # gate itself leaves through the default one), so a job started outside
+  # GATE_SUBNET would void this. These come last, so the allowlist's rules
+  # keep their names and priorities.
+  host_rules = [
+    { methods = ["POST"], path = "/v1/accounts/*:generateWorkloadIdentityToken", use = "runtime host, fireside_registry: mint the token that reads the release registry (fireside-registry-login.sh)" },
+  ]
+  api_rules = [for r in concat(local.api_allowlist.rules, local.host_rules) : {
     use     = r.use
     methods = r.methods
     path    = r.path
@@ -505,7 +517,7 @@ resource "google_network_security_gateway_security_policy" "egress" {
   depends_on = [google_project_service.apis]
 }
 
-# One rule per line of allowlist.json, in its order.
+# One rule per line of allowlist.json, in its order, then the host rules.
 resource "google_network_security_gateway_security_policy_rule" "fireworks_api" {
   count = length(local.api_rules)
 

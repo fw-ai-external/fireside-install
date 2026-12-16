@@ -42,3 +42,8 @@ output "key_timer" {
   description = "The systemd timer unit that renews the key, as the host installs it."
   value       = local.key_timer
 }
+
+output "release_signing_mode" {
+  description = "signing.env's SIGNING_MODE: empty while releases are unsigned, else keyless or kms. When set, verify-release.sh checks every release image against the signed manifest (release_manifest) unless allow_unsigned_images."
+  value       = regex("(?m)^SIGNING_MODE=([^\n]*)$", local.signing_env)[0]
+}

@@ -81,6 +81,41 @@ variable "release_manifest" {
   default     = null
 }
 
+variable "release_images" {
+  description = "How the VM gets the release's images. oidc (the default): it boots Container-Optimized OS and pulls them by digest from the release registry with a Fireworks OIDC token for fireworks_account_id (Fireside must be enabled for the account; nothing is shared with you), then verifies them against the release's signed manifest (signed_release_manifest). vm_image: it boots the release's Compute Engine image (vm_images.gcp), which carries them; your deploying principal needs use of that image. A change replaces the VM; its work disk carries over."
+  type        = string
+  default     = "oidc"
+  nullable    = false
+
+  validation {
+    condition     = contains(["vm_image", "oidc"], var.release_images)
+    error_message = "release_images is vm_image or oidc."
+  }
+
+  # oidc: the release must list the runtime image, refused with a plain
+  # message rather than a missing-key error.
+  validation {
+    condition     = var.release_images != "oidc" || try(length(jsondecode(file(coalesce(var.release_manifest, "${path.module}/fireside-release.json"))).images["fireside-runtime"].ref) > 0, false)
+    error_message = "release_images = oidc runs the release manifest's images.fireside-runtime, and the manifest has none: use the release's own fireside-release.json."
+  }
+
+  # oidc: the release must list a job image for workload (the VM image path
+  # checks that at boot), refused before anything is created.
+  validation {
+    condition = var.release_images != "oidc" || try(alltrue([
+      for role in var.workload == "both" ? ["training", "batch"] : [var.workload] :
+      length(jsondecode(file(coalesce(var.release_manifest, "${path.module}/fireside-release.json"))).images[jsondecode(file(coalesce(var.release_manifest, "${path.module}/fireside-release.json"))).job_images[role]].ref) > 0
+    ]), false)
+    error_message = "release_images = oidc runs the release manifest's job image for workload = \"${var.workload}\", and the manifest has none: ${var.workload == "both" ? "both needs job_images.training and job_images.batch" : "it needs job_images.${var.workload}"}, each naming an image in images."
+  }
+}
+
+variable "signed_release_manifest" {
+  description = "With release_images = oidc: the release's signed fireside-release.json, with its bundle (.sigstore.json) beside it. The VM checks the images it pulls against them. The signed manifest and its bundle are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository. Null: the install repository's sbom/fireside-release.json. Required, with its bundle, once releases are signed (runtime_host's signing.env): the plan and cloudshell.sh stop without them, since the VM wouldn't start the images. While releases are unsigned, a missing one only warns."
+  type        = string
+  default     = null
+}
+
 variable "fireworks_account_id" {
   description = "Your Fireworks account id."
   type        = string
@@ -225,7 +260,31 @@ variable "dns_allowed_names" {
 locals {
   # The release manifest's fields this root reads (docs/release-manifest.md).
   release  = jsondecode(file(coalesce(var.release_manifest, "${path.module}/fireside-release.json")))
-  vm_image = "projects/${local.release.vm_images.gcp.project}/global/images/${local.release.vm_images.gcp.image}"
+  oidc     = var.release_images == "oidc"
+  vm_image = local.oidc ? null : "projects/${local.release.vm_images.gcp.project}/global/images/${local.release.vm_images.gcp.image}"
+
+  # release_images = oidc: the manifest's images by digest, per workload (as
+  # the VM image would carry them: both runs training's as the job image and
+  # batch's beside it), from the registry they're in.
+  training_image  = try(local.release.images[local.release.job_images.training].ref, null)
+  batch_image     = try(local.release.images[local.release.job_images.batch].ref, null)
+  runtime_image   = local.oidc ? try(local.release.images["fireside-runtime"].ref, null) : null
+  job_image       = !local.oidc ? null : var.workload == "batch" ? local.batch_image : local.training_image
+  batch_job_image = local.oidc && var.workload == "both" ? local.batch_image : null
+  # us-docker.pkg.dev/<project>/<repository>: the runtime image's repository's parent.
+  fireside_registry = local.oidc ? try(regex("^(.+)/[^/@]+@sha256:[a-f0-9]{64}$", local.runtime_image)[0], null) : null
+  # The signed manifest: the install repository keeps it, with its bundle,
+  # under sbom/ at the repository root (cd_rom_publish_install.yml), three
+  # levels up from gcp/examples/quickstart. The package's own copy beside
+  # main.tf is written before the release is signed, so it has no bundle.
+  # Spelled with dirname: release_packages.py maps a path.module-relative
+  # "../" path to a file it ships, and this one is outside the package.
+  signed_manifest = coalesce(var.signed_release_manifest, "${dirname(dirname(dirname(abspath(path.module))))}/sbom/fireside-release.json")
+  # Both files, or neither: a partial download gets the check's message, not a file() error.
+  release_signature = local.oidc && fileexists(local.signed_manifest) && fileexists("${local.signed_manifest}.sigstore.json") ? {
+    manifest = file(local.signed_manifest)
+    bundle   = file("${local.signed_manifest}.sigstore.json")
+  } : null
 
   # The network module's, or yours.
   network = var.existing_network != null ? var.existing_network : {
@@ -240,6 +299,15 @@ locals {
 moved {
   from = module.network
   to   = module.network[0]
+}
+
+check "signed_release_manifest" {
+  assert {
+    # A signed release with no manifest is an error (output.release), not this
+    # warning.
+    condition     = !local.oidc || local.release_signature != null || module.runtime.verifies_release_images
+    error_message = "release_images = oidc found no signed manifest with its bundle at ${local.signed_manifest} (.sigstore.json): the VM runs the images unverified while releases are unsigned, and refuses them once hosts enforce signatures. Set signed_release_manifest to the release's signed fireside-release.json. The signed manifest and its bundle are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository."
+  }
 }
 
 check "existing_network_egress" {
@@ -275,11 +343,23 @@ module "runtime" {
   zone         = var.zone
   machine_type = var.machine_type
   subnetwork   = local.network.subnetwork
+  # The quickstart's own network: its subnet doesn't exist until apply.
+  network      = var.existing_network == null ? module.network[0].network_self_link : null
   egress_proxy = local.network.egress_proxy
   gate_subnet  = local.network.gate_subnet
   # The gate trusts the proxy's TLS inspection CA.
-  extra_ca_pem               = local.network.tls_inspection_ca_pem
-  vm_image                   = local.vm_image
+  extra_ca_pem = local.network.tls_inspection_ca_pem
+  vm_image     = local.vm_image
+  # release_images = oidc: the images by digest, pulled with the Fireworks
+  # OIDC login, checked against the signed manifest with the verifier
+  # copied beside them (runtime_host cosign_mirror). No IAM grant on the
+  # release registry: image_repositories stays empty.
+  runtime_image              = local.runtime_image
+  job_image                  = local.job_image
+  batch_job_image            = local.batch_job_image
+  fireside_registry          = local.fireside_registry
+  release_manifest           = local.release_signature
+  cosign_mirror              = local.oidc ? "${local.fireside_registry}/cosign" : null
   fireworks_account_id       = var.fireworks_account_id
   dataset_buckets            = var.dataset_buckets
   job_submitters             = var.job_submitters
@@ -302,8 +382,41 @@ module "runtime" {
 }
 
 output "release" {
-  description = "The release this VM runs, and its Compute Engine image."
-  value       = { version = local.release.version, vm_image = local.vm_image }
+  description = "The release this VM runs, and its Compute Engine image (null with release_images = oidc: Container-Optimized OS, pulling from registry)."
+  value       = { version = local.release.version, vm_image = local.vm_image, registry = local.fireside_registry }
+
+  # release_images = oidc: the VM sends its Fireworks OIDC token to
+  # fireside_registry, so that is Fireworks' release project and nothing a
+  # substituted manifest could name (cloudshell.sh checks the same before it
+  # mints a token).
+  precondition {
+    condition     = !local.oidc || can(regex("^us-docker[.]pkg[.]dev/fw-fireside-images/[a-z0-9-]+$", local.fireside_registry))
+    error_message = "release_images = oidc pulls only from Fireworks' release registry (us-docker.pkg.dev/fw-fireside-images), and the release manifest's images are in ${coalesce(local.fireside_registry, "none")}: use the release's own fireside-release.json."
+  }
+
+  precondition {
+    condition     = !local.oidc || alltrue([for ref in compact([local.runtime_image, local.job_image, local.batch_job_image]) : startswith(ref, "${local.fireside_registry}/")])
+    error_message = "release_images = oidc pulls every image from the runtime image's registry (${coalesce(local.fireside_registry, "none")}), and the release manifest names a job image elsewhere: use the release's own fireside-release.json."
+  }
+
+  # A signed release: the VM checks its images against the signed manifest and
+  # won't start them without it, so refuse the plan rather than create a VM
+  # that can't start (cloudshell.sh checks the same before it creates anything).
+  precondition {
+    condition     = !local.oidc || !module.runtime.verifies_release_images || local.release_signature != null
+    error_message = "release_images = oidc on a signed release needs its signed manifest and bundle, and ${local.signed_manifest} and ${local.signed_manifest}.sigstore.json aren't both there: the VM would refuse to start its images. Set signed_release_manifest to the release's signed fireside-release.json, with its .sigstore.json beside it. Both are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository."
+  }
+
+  # The images the VM runs are the signed manifest's, so the VM's signature
+  # check passes: a release_manifest for another release needs that release's
+  # signed manifest too.
+  precondition {
+    condition = !local.oidc || local.release_signature == null || try(length(setsubtract(
+      compact([local.runtime_image, local.job_image, local.batch_job_image]),
+      [for image in values(jsondecode(local.release_signature.manifest).images) : image.ref],
+    )) == 0, false)
+    error_message = "release_images = oidc runs release_manifest's images, and the signed manifest at ${local.signed_manifest} doesn't list them all, so the VM would refuse them once hosts enforce signatures: set signed_release_manifest to the signed fireside-release.json of the release you chose."
+  }
 }
 
 output "artifact_root" {

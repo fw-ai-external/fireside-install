@@ -182,6 +182,17 @@ variable "fireworks_token_url" {
   }
 }
 
+variable "fireside_registry" {
+  description = "The Fireside release registry, as <host>/<project>/<repository> (for example us-docker.pkg.dev/fw-fireside-images/fireside). Images under it are pulled with a Fireworks OIDC token: before each start the host's Fireworks key asks Fireworks for one for fireworks_account_id (the account needs the allow-fireside entitlement), Google STS exchanges it for about an hour of read on the release repository, and Docker logs in with it (scripts/fireside-registry-login.sh). Runs before pre_start_scripts. Null: no such login."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.fireside_registry == null || can(regex("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$", coalesce(var.fireside_registry, "-")))
+    error_message = "fireside_registry is <host>/<path>, such as us-docker.pkg.dev/fw-fireside-images/fireside, with no scheme, tag or trailing slash."
+  }
+}
+
 variable "pre_start_scripts" {
   description = "Scripts to run before prepare.sh on every start, by file name, in name order (for example a registry login)."
   type        = map(string)
@@ -195,9 +206,34 @@ variable "allow_unsigned_images" {
 }
 
 variable "trust_root_in_image" {
-  description = "Leave release-signing/trusted_root.json out of the rendered files: the host's VM image carries it at /var/lib/fireside/release-signing/ (vm_image/scripts/preload.sh). For user data with a size limit, such as the CloudFormation template's 16 KB."
+  description = "Leave release-signing/trusted_root.json out of the rendered files: the host's VM image carries it at /var/lib/fireside/release-signing/ (vm_image/scripts/preload.sh). For user data with a size limit: EC2's 16 KB (infra/aws/runtime_vm and the CloudFormation template)."
   type        = bool
   default     = false
+}
+
+variable "release_manifest" {
+  description = "The release's signed fireside-release.json and its cosign bundle (fireside-release.json.sigstore.json), as text, for a host whose VM image doesn't carry them: one booted from a public OS image that pulls the release images at boot. Written under /etc/<name>/release/, and prepare.sh verifies the images against it (RELEASE_MANIFEST in host.env). Null: the VM image's copy under /var/lib/fireside/release/."
+  type = object({
+    manifest = string
+    bundle   = string
+  })
+  default = null
+
+  validation {
+    condition     = var.release_manifest == null || try(length(jsondecode(var.release_manifest.manifest).images) > 0 && length(jsondecode(var.release_manifest.bundle)) > 0, false)
+    error_message = "release_manifest.manifest must be a release's fireside-release.json (with images), and release_manifest.bundle its .sigstore.json bundle."
+  }
+}
+
+variable "cosign_mirror" {
+  description = "Repository holding the release verifier's image under the digest signing.env pins (COSIGN_IMAGE), for example <release registry>/cosign. The rendered signing.env names <cosign_mirror>@<that digest>, so a host whose VM image doesn't carry the verifier pulls it with its release registry login rather than from ghcr.io. Null: COSIGN_IMAGE as is."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.cosign_mirror == null || can(regex("^[a-z0-9.-]+(:[0-9]+)?/[^@[:space:]:]+$", var.cosign_mirror))
+    error_message = "cosign_mirror is a repository, <registry-host>/<path>, with no tag or digest."
+  }
 }
 
 variable "host_env" {

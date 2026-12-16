@@ -38,6 +38,19 @@ gcloud auth login
 gcloud auth application-default login
 ```
 
+Cloud Shell no longer ships Terraform: its `terraform` only prints how to
+install it. Install it from HashiCorp's apt repository:
+
+```bash
+wget -O- https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+sudo apt update && sudo apt install -y terraform
+terraform version
+```
+
+`terraform version` should print `Terraform v1.…`. Cloud Shell keeps the
+install only for this session's machine: run these again in a new session.
+
 Pick the project:
 
 <walkthrough-project-setup></walkthrough-project-setup>
@@ -48,15 +61,37 @@ gcloud config set project <walkthrough-project-id/>
 
 ## The release
 
-The VM image comes from the release's `fireside-release.json`, next to
-`main.tf`. The release link opens a copy that already has it; elsewhere,
-download it from the release.
+The release is the `fireside-release.json` next to `main.tf`. The release
+link opens a copy that already has it; elsewhere, download it from the release.
 
-The image is shared with your organization, not public. Before it creates
-anything, `cloudshell.sh` checks that the account Terraform deploys as (the
-one you signed in with `gcloud auth application-default login`) may use it.
-If it says you can't, ask Fireworks to share this release with that account,
-or the Google group or domain you deploy as, then run it again.
+Nothing is shared with you. The VM boots Container-Optimized OS and pulls the
+release's images with a Fireworks token for your account, so Fireside must be
+enabled for the account (ask Fireworks once; it covers every release). To have
+`cloudshell.sh` check that before it creates anything, the way the VM will,
+give it an API key of the account. It isn't saved, and without it the install
+goes ahead unchecked:
+
+```bash
+export FIREWORKS_API_KEY=<an API key of your Fireworks account>
+```
+
+If it says the account isn't entitled, ask Fireworks to enable Fireside for
+it, then run it again.
+
+The token only goes to Fireworks' release registry
+(`us-docker.pkg.dev/fw-fireside-images`): a `fireside-release.json` that names
+another registry is refused before anything is sent. If you pick another
+release's `fireside-release.json`, set `signed_release_manifest` to that
+release's signed copy too; the plan refuses images the signed manifest doesn't
+list. A signed release needs its signed `fireside-release.json` and its
+`.sigstore.json` together (the install repository's `sbom/` has both): without them
+the script stops before it creates anything, since the VM wouldn't start the
+images.
+
+To boot the release's Compute Engine image instead, set
+`release_images = "vm_image"` in `terraform.tfvars`. Fireworks then shares the
+image with the account Terraform deploys as (or its group or domain), and
+`cloudshell.sh` checks that share first.
 
 ## Your settings
 

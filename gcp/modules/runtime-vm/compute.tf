@@ -27,6 +27,7 @@ module "host" {
   # Your certificate for the API, if any (api_tls.tf).
   api_tls_secret       = var.api_tls_secret
   fetch_api_tls_script = var.api_tls_secret != null ? file("${path.module}/scripts/fetch-api-tls.sh") : null
+  fireside_registry    = var.fireside_registry
   pre_start_scripts = merge(
     { "registry-login.sh" = file("${path.module}/scripts/registry-login.sh") },
     var.api_port != null ? { "open-api-port.sh" = file("${path.module}/scripts/open-api-port.sh") } : {},
@@ -47,6 +48,10 @@ module "host" {
   max_concurrent             = var.max_concurrent
   poll_seconds               = var.poll_seconds
   allow_unsigned_images      = var.allow_unsigned_images
+  # A VM booted from a public OS image: the signed release, and the
+  # verifier's image from the release registry (runtime_host variables).
+  release_manifest = var.release_manifest
+  cosign_mirror    = var.cosign_mirror
 }
 
 # Temporal's database and each job's records. Both must outlive the VM:

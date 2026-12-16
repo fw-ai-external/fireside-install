@@ -13,6 +13,11 @@ subnet_cidr          = "10.10.0.0/24"
 # }
 # The release you install: its fireside-release.json, next to main.tf by default.
 # release_manifest   = "fireside-release.json"
+# How the VM gets the release's images: oidc, the default (Container-Optimized
+# OS, pulling with a Fireworks token for fireworks_account_id; cloudshell.sh
+# checks access first when FIREWORKS_API_KEY is set) or vm_image (the
+# release's Compute Engine image, shared with you).
+# release_images     = "vm_image"
 fireworks_account_id = "acme"
 dataset_buckets      = ["acme-training-data"]
 job_submitters       = ["group:ml-team@acme.example"]

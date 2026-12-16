@@ -50,9 +50,12 @@ module "runtime" {
   zone          = var.zone
   name          = var.name
   subnetwork    = module.network.subnetwork
+  network       = module.network.network_self_link
   egress_proxy  = module.network.egress_proxy
   runtime_image = var.runtime_image
   job_image     = var.job_image
+  # The private CL image is in no signed release (README, "Image signatures").
+  allow_unsigned_images = var.allow_unsigned_images
   # Continual learning runs training only. Named, since runtime_vm defaults to
   # both, and the workload is fixed at installation.
   workload             = "training"

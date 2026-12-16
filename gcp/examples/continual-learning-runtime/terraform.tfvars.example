@@ -13,6 +13,10 @@ image_repositories = [
 ]
 fireworks_account_id = "customer-account"
 
+# The private CL image is in no signed Fireside release, so the runtime
+# starts only with this set (README, "Image signatures").
+allow_unsigned_images = true
+
 # Populate from a reviewed, already-uploaded credential-free config. Obtain its
 # GCS generation with `gcloud storage objects describe gs://... --format=value(generation)`
 # and the raw byte hash with `sha256sum config.json` before uploading those bytes.

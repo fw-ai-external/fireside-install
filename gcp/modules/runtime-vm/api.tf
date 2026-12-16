@@ -39,10 +39,21 @@ resource "google_compute_address" "api" {
   depends_on = [module.base]
 }
 
+# Only for a subnet that already exists: with network given, the subnet may be
+# created in this same apply, and reading it at plan time would fail.
 data "google_compute_subnetwork" "runtime" {
-  count = local.api_firewall ? 1 : 0
+  count = local.api_firewall && var.network == null ? 1 : 0
 
   self_link = var.subnetwork
+}
+
+locals {
+  api_network = !local.api_firewall ? null : (
+    var.network != null ? var.network : data.google_compute_subnetwork.runtime[0].network
+  )
+  api_network_project = !local.api_firewall ? null : (
+    var.network != null ? regex("projects/([^/]+)/global/networks/", var.network)[0] : data.google_compute_subnetwork.runtime[0].project
+  )
 }
 
 # In the network's project: on a Shared VPC, the host project, where the
@@ -50,9 +61,9 @@ data "google_compute_subnetwork" "runtime" {
 resource "google_compute_firewall" "api" {
   count = local.api_firewall ? 1 : 0
 
-  project                 = data.google_compute_subnetwork.runtime[0].project
-  name                    = data.google_compute_subnetwork.runtime[0].project == var.project_id ? "${var.name}-api" : "${var.name}-api-${var.project_id}"
-  network                 = data.google_compute_subnetwork.runtime[0].network
+  project                 = local.api_network_project
+  name                    = local.api_network_project == var.project_id ? "${var.name}-api" : "${var.name}-api-${var.project_id}"
+  network                 = local.api_network
   direction               = "INGRESS"
   priority                = 1000
   source_ranges           = var.api_source_ranges

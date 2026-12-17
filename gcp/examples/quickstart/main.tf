@@ -127,6 +127,12 @@ variable "dataset_buckets" {
   default     = []
 }
 
+variable "gcs_video_prefix" {
+  description = "Optional directory for signing batch video URLs at dispatch, e.g. gs://my-data/clips/. Must be in dataset_buckets. Adds no storage or IAM grants."
+  type        = string
+  default     = null
+}
+
 variable "job_submitters" {
   description = "Who may submit and cancel jobs, e.g. group:ml-team@example.com."
   type        = set(string)
@@ -174,21 +180,33 @@ variable "wif_audience" {
 }
 
 variable "fireworks_service_account" {
-  description = "Optional check: the Fireworks service account of the binding the instance's token matches. Fireworks refuses the exchange if it names another one; it never chooses between bindings. Null: no check."
+  description = "The Fireworks service account of the VM's binding (binding_commands creates it): a user ID or accounts/<account>/users/<id>. The VM names it with each exchange, qualified with fireworks_account_id, since Fireworks finds a binding created with firectl only that way. A new install sets fireside-runtime (install.sh and terraform.tfvars.example). Null or \"\": none, for a binding Fireworks configured; an install from before this setting has none, so its binding keeps matching on upgrade."
   type        = string
   default     = null
 }
 
+locals {
+  # What the VM sends as service_account_id: account-qualified, so a binding
+  # created with firectl is found. Unset sends none, as before this setting:
+  # an upgrade must not start naming a service account a binding Fireworks
+  # configured doesn't (the exchange would refuse it, and the VM is replaced).
+  fireworks_service_account = (
+    coalesce(var.fireworks_service_account, "-") == "-" || var.fireworks_service_account == "" ? null :
+    strcontains(var.fireworks_service_account, "/") ? var.fireworks_service_account :
+    "accounts/${var.fireworks_account_id}/users/${var.fireworks_service_account}"
+  )
+}
+
 variable "credential_ttl_minutes" {
-  description = "Lifetime the host asks for each short-lived Fireworks key. Fireworks may grant less (the binding's max_key_ttl)."
+  description = "Lifetime the host asks for each short-lived Fireworks key. Fireworks may grant less (the binding's max_key_ttl). Null: 5 minutes, or three renewals if that is longer."
   type        = number
-  default     = 60
+  default     = null
 }
 
 variable "credential_refresh_minutes" {
   description = "How often the host renews its key; at most a third of credential_ttl_minutes. If Fireworks grants a key shorter than two renewals, the runtime refuses to start and its boot log names a value that fits."
   type        = number
-  default     = 15
+  default     = 1
 }
 
 variable "api_port" {
@@ -362,6 +380,7 @@ module "runtime" {
   cosign_mirror              = local.oidc ? "${local.fireside_registry}/cosign" : null
   fireworks_account_id       = var.fireworks_account_id
   dataset_buckets            = var.dataset_buckets
+  gcs_video_prefix           = var.gcs_video_prefix
   job_submitters             = var.job_submitters
   tokenizer_download_models  = var.tokenizer_download_models
   workload                   = var.workload
@@ -376,7 +395,7 @@ module "runtime" {
   api_auth                   = var.api_auth
   api_auth_role              = var.api_auth_role
   wif_audience               = var.wif_audience
-  fireworks_service_account  = var.fireworks_service_account
+  fireworks_service_account  = local.fireworks_service_account
   credential_ttl_minutes     = var.credential_ttl_minutes
   credential_refresh_minutes = var.credential_refresh_minutes
 }
@@ -425,8 +444,13 @@ output "artifact_root" {
 }
 
 output "wif_identity" {
-  description = "Send this to Fireworks to create the VM's binding. The runtime starts once the binding is active; no API key is stored."
+  description = "The VM's identity for its Fireworks binding (binding_commands creates it). The runtime starts once the binding exists; no API key is stored."
   value       = module.runtime.wif_identity
+}
+
+output "binding_commands" {
+  description = "Run these with firectl as an admin of the Fireworks account to bind the VM's identity; the runtime starts once the binding exists."
+  value       = module.runtime.binding_commands
 }
 
 output "service_account_email" {

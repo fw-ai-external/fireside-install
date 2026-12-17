@@ -75,7 +75,8 @@ signed release.
 4. The receipt's `wif_identity` names the VM's service account. Send it to
    Fireworks to create the workload identity federation binding. No API key is
    stored: the VM exchanges its identity for a short-lived key into tmpfs
-   before startup and renews it every 15 minutes. The VM retries startup until
+   before startup and renews it every `credential_refresh_minutes` (1 by
+   default, inside the binding's `max_key_ttl`). The VM retries startup until
    the binding is active.
 5. Use `install.json` with the [CL operator tool](../../../../worker/continual_learning/operator)
    from the repository root:

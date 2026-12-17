@@ -13,8 +13,41 @@ output "service_account_email" {
 }
 
 output "wif_identity" {
-  description = "Send this to Fireworks to create the VM's workload identity federation binding. The runtime starts once the binding is active; no API key is stored."
+  description = "The VM's identity for its Fireworks workload identity federation binding (binding_commands creates it). The runtime starts once the binding exists; no API key is stored."
   value       = merge(module.base.wif_identity, { account_id = var.fireworks_account_id })
+}
+
+locals {
+  # The Fireworks service account the binding's keys act as: the ID in
+  # fireworks_service_account (validated: no shell characters), else
+  # fireside-runtime. Fireworks finds a binding created with firectl only when
+  # the host names it with its account, as binding_selector does.
+  binding_service_account = var.fireworks_service_account == null ? "fireside-runtime" : reverse(split("/", var.fireworks_service_account))[0]
+  binding_selector        = "accounts/${var.fireworks_account_id}/users/${local.binding_service_account}"
+  # Every argument single-quoted, so the commands stay what they look like
+  # whatever a value holds.
+  binding_args = { for k, v in {
+    account = var.fireworks_account_id
+    id      = local.binding_service_account
+    subject = module.base.wif_identity.subject
+    email   = "email=${module.base.wif_identity.email}"
+  } : k => "'${replace(v, "'", "'\\''")}'" }
+}
+
+output "binding_commands" {
+  description = "Run these with firectl as an admin of the Fireworks account: a user-role service account, then the workload identity binding that lets the VM exchange its identity for that account's short-lived keys. The runtime starts once the binding exists. Lines starting with # say what else the install needs first."
+  value = join("\n", concat(
+    var.wif_audience == "https://api.fireworks.ai" ? [] : [
+      "# wif_audience is not https://api.fireworks.ai, which a binding created this way expects: ask Fireworks for the binding instead.",
+    ],
+    var.fireworks_service_account == local.binding_selector ? [] : [
+      "# Also set fireworks_service_account = \"${local.binding_selector}\" and apply again: Fireworks finds this binding only when the VM names it so.",
+    ],
+    [
+      "firectl -a ${local.binding_args.account} user create --service-account --user-id ${local.binding_args.id} --role user",
+      "firectl -a ${local.binding_args.account} workload-identity-binding create ${local.binding_args.id} --preset google --subject ${local.binding_args.subject} --claim ${local.binding_args.email} --service-account ${local.binding_args.id}",
+    ],
+  ))
 }
 
 output "instance" {

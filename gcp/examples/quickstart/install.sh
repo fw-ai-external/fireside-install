@@ -7,12 +7,13 @@
 #     [--region us-central1] [--zone us-central1-a] \
 #     [--machine-type e2-standard-4] \
 #     [--dataset-bucket <bucket>]... [--submitter <member>]... \
+#     [--gcs-video-prefix gs://<dataset-bucket>/<directory>/ | --no-gcs-video] \
 #     [--fireworks-service-account <id>] \
 #     [--api-port 8080] [--api-hostname fireside.internal] \
 #     [--api-source-range <cidr>]... [--no-api] \
 #     [--api-auth fireworks|key] [--api-auth-role admin|member] \
 #     [--release-images oidc|vm_image] \
-#     [--replace] [--yes] [--wait-minutes 10] [--plan]
+#     [--replace] [--yes] [--no-bind] [--wait-minutes 10] [--plan]
 #
 # Rerunning it upgrades in place (same state bucket). It starts from your
 # terraform.tfvars (or the copy saved with the state) and keeps every setting
@@ -56,8 +57,12 @@
 # Series without Persistent Disk (Hyperdisk only: N4, C4, X4, ...) or with Arm
 # or GPUs are refused on any install: the VM's disks are pd-balanced.
 #
-# The runtime starts only once Fireworks has bound the VM's identity
-# (wif_identity) to your account; the script waits up to --wait-minutes.
+# The runtime starts only once the VM's identity is bound to your Fireworks
+# account; the script waits up to --wait-minutes. If firectl is installed and
+# signed in as an admin of the account (firectl signin --account-id <id>), the
+# script creates the binding after the apply, once you confirm (--yes: without
+# asking; --no-bind: never). Otherwise an account admin runs the commands it
+# prints (terraform output binding_commands).
 # Run it from this directory, next to fireside-release.json. Needs gcloud,
 # terraform, curl and openssl.
 set -euo pipefail
@@ -66,8 +71,9 @@ die() { echo "install.sh: $*" >&2; exit 1; }
 
 project="" account="" region="" zone="" machine_type="" fw_sa="" action="apply"
 api="" api_port="" api_hostname="" wait_minutes=10
-api_auth="" api_auth_role="" release_images="" replace=0 yes=0
+api_auth="" api_auth_role="" release_images="" replace=0 yes=0 bind=1
 buckets=() submitters=() api_ranges=()
+video_prefix="" video_off=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --project) project="$2"; shift 2 ;;
@@ -76,6 +82,8 @@ while [ $# -gt 0 ]; do
     --zone) zone="$2"; shift 2 ;;
     --machine-type) machine_type="$2"; shift 2 ;;
     --dataset-bucket) buckets+=("$2"); shift 2 ;;
+    --gcs-video-prefix) video_prefix="${2:?--gcs-video-prefix needs a gs:// directory}"; shift 2 ;;
+    --no-gcs-video) video_off=1; shift ;;
     --submitter) submitters+=("$2"); shift 2 ;;
     --fireworks-service-account) fw_sa="$2"; shift 2 ;;
     --api-port) api_port="$2"; api=1; shift 2 ;;
@@ -87,6 +95,7 @@ while [ $# -gt 0 ]; do
     --release-images) release_images="$2"; shift 2 ;;
     --replace) replace=1; shift ;;
     --yes) yes=1; shift ;;
+    --no-bind) bind=0; shift ;;
     --wait-minutes) wait_minutes="$2"; shift 2 ;;
     --plan) action="plan"; shift ;;
     -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
@@ -106,6 +115,8 @@ plain --fireworks-account "$account"
 plain --region "$region"
 plain --zone "$zone"
 plain --fireworks-service-account "$fw_sa"
+plain --gcs-video-prefix "$video_prefix"
+[ -z "$video_prefix" ] || [ "$video_off" = 0 ] || die "choose --gcs-video-prefix or --no-gcs-video"
 plain --api-hostname "$api_hostname"
 for v in ${buckets[@]+"${buckets[@]}"}; do plain --dataset-bucket "$v"; done
 for v in ${submitters[@]+"${submitters[@]}"}; do plain --submitter "$v"; done
@@ -195,7 +206,7 @@ trap 'exit 143' TERM
 [ -n "$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null)" ] || gcloud auth login
 gcloud auth application-default print-access-token >/dev/null 2>&1 || gcloud auth application-default login
 
-# tfv get|set|del KEY FILE [VALUE]: one top-level assignment of a tfvars file,
+# tfv get|set|del|has KEY FILE [VALUE]: one top-level assignment of a tfvars file,
 # however many lines it spans (lists, objects, heredocs). get prints the value
 # without whitespace or comments, for comparing; set replaces the assignment
 # in place or appends it; del drops it. Every other line is kept as it is.
@@ -205,6 +216,14 @@ tfv() {
       out = ""
       for (i = 1; i <= length(text); i++) {
         c = substr(text, i, 1)
+        # For read-only override detection, ignore block comments even between key and "=".
+        if (mode == "has" && !in_str) {
+          if (block) {
+            if (substr(text, i, 2) == "*/") { block = 0; i++ }
+            continue
+          }
+          if (substr(text, i, 2) == "/*") { block = 1; i++; continue }
+        }
         if (in_str) {
           out = out c
           if (c == "\\") { i++; out = out substr(text, i, 1) } else if (c == "\"") in_str = 0
@@ -227,8 +246,19 @@ tfv() {
     BEGIN { mode = ENVIRON["TFV_MODE"]; key = ENVIRON["TFV_KEY"]; val = ENVIRON["TFV_VAL"] }
     {
       line = $0
+      if (mode == "has") {
+        if (hd != "") {
+          gsub(/^[ \t]+|[ \t\r]+$/, "", line)
+          if (line == hd) hd = ""
+        } else {
+          top = (depth == 0)
+          piece = scan(line)
+          if (top && index(piece, key "=") == 1) found = 1
+        }
+        next
+      }
       if (hd != "") {
-        t = line; gsub(/^[ \t]+|[ \t]+$/, "", t)
+        t = line; gsub(/^[ \t]+|[ \t\r]+$/, "", t)
         if (cur == key) norm = norm "\n" line
         emit(line)
         if (t == hd) { hd = ""; if (depth <= 0) { depth = 0; cur = "" } }
@@ -246,6 +276,7 @@ tfv() {
       if (hd == "" && depth <= 0) { depth = 0; cur = "" }
     }
     END {
+      if (mode == "has") exit !found
       if (mode == "get") {
         if (!found) exit 1
         gsub(/,\]/, "]", norm); gsub(/,\}/, "}", norm)
@@ -318,13 +349,25 @@ want project_id "\"$project\"" 1
 # TF_VAR_release_images is what Terraform would use; else a new install takes
 # oidc, and an install from before oidc became the default (none set) ran
 # vm_image: keep that.
-# terraform.tfvars.json and *.auto.tfvars(.json) load after terraform.tfvars,
-# so one that sets release_images would quietly win over the flag: refuse.
-if [ -n "$release_images" ]; then
+# Refuse overrides that would silently win over an explicit installer flag.
+check_later_setting() {
+  local flag_name="$1" key="$2" f
   for f in terraform.tfvars.json *.auto.tfvars *.auto.tfvars.json; do
-    [ -f "$f" ] && grep -Eq '(^|[{,])[[:space:]]*"?release_images"?[[:space:]]*[=:]' "$f" &&
-      die "--release-images: $f sets release_images, and Terraform reads it after terraform.tfvars, so the flag would be ignored. Change it there (or remove it) and run this again. Nothing changed."
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.json) grep -Eq '(^|[{,])[[:space:]]*"'"$key"'"[[:space:]]*:' "$f" || continue ;;
+      *) tfv has "$key" "$f" || continue ;;
+    esac
+    die "$flag_name: $f sets $key, and Terraform reads it after terraform.tfvars, so the flag would be ignored. Change it there (or remove it) and run this again. Nothing changed."
   done
+}
+if [ -n "$video_prefix" ]; then
+  check_later_setting --gcs-video-prefix gcs_video_prefix
+elif [ "$video_off" = 1 ]; then
+  check_later_setting --no-gcs-video gcs_video_prefix
+fi
+if [ -n "$release_images" ]; then
+  check_later_setting --release-images release_images
   want release_images "\"$release_images\"" 1
 elif ! has release_images; then
   # Only when terraform.tfvars doesn't set it: there, it wins over the
@@ -368,7 +411,17 @@ if [ -n "$machine_type" ] && [ "$fresh" = 0 ]; then
 fi
 [ ${#buckets[@]} -eq 0 ] || want dataset_buckets "$(hcl_list "${buckets[@]}")" 1
 [ ${#submitters[@]} -eq 0 ] || want job_submitters "$(hcl_list "${submitters[@]}")" 1
-[ -z "$fw_sa" ] || want fireworks_service_account "\"$fw_sa\"" 1
+# The binding's service account. A new install names fireside-runtime, so a
+# binding created with firectl is found; an install from before this setting
+# has none and keeps it that way, so a binding Fireworks configured still
+# matches after the upgrade.
+if [ -n "$fw_sa" ]; then
+  want fireworks_service_account "\"$fw_sa\"" 1
+elif [ "$fresh" = 1 ]; then
+  want fireworks_service_account '"fireside-runtime"' 0
+fi
+[ -z "$video_prefix" ] || want gcs_video_prefix "\"$video_prefix\"" 1
+if [ "$video_off" = 1 ]; then want gcs_video_prefix null 1; fi
 
 # The API. Without an API flag, a rerun keeps what is installed; a new
 # install turns it on.
@@ -504,6 +557,80 @@ boot_log="gcloud compute instances get-serial-port-output $instance --project $p
 # this quickstart). Null logs_command: it is off.
 instance_id="$(output logs_command | sed -n 's/.*instance_id="\([0-9]*\)".*/\1/p')"
 
+# bind_identity: create the VM's Fireworks binding with the installer's own
+# firectl sign-in, so nobody has to run binding_commands by hand. It only acts
+# when firectl is signed in as an admin of the account (binding writes refuse
+# API keys, so FIREWORKS_API_KEY is left out), the binding is one firectl can
+# create (default audience, a service account named by this account) and you
+# confirm. It runs only while the runtime hasn't started, so a rerun of a
+# working install leaves firectl alone. Never fatal: when it doesn't bind,
+# the not-started message prints the commands.
+# bound: 1 when the binding exists for this VM, made now or before.
+bound=0
+fc() { env -u FIREWORKS_API_KEY firectl -a "$account" "$@"; }
+bind_identity() {
+  [ "$bind" = 1 ] && command -v firectl >/dev/null && command -v python3 >/dev/null || return 0
+  local json fields audience sa subject email id out answer
+  # An object: -json (-raw takes only strings, numbers and bools). A failed
+  # read just skips this step; the not-started message still prints the
+  # commands.
+  json="$(terraform output -no-color -json wif_identity 2>/dev/null)" || return 0
+  fields="$(python3 -c 'import json, sys
+w = json.loads(sys.stdin.read())
+print(w.get("audience") or "-", w.get("service_account") or "-", w.get("subject") or "-", w.get("email") or "-")' <<<"$json" 2>/dev/null)" || return 0
+  read -r audience sa subject email <<<"$fields"
+  id="${sa#"accounts/$account/users/"}"
+  # A custom audience, or a host that doesn't name its binding by account:
+  # a binding made here wouldn't be found. binding_commands says what to do.
+  [ "$audience" = https://api.fireworks.ai ] && [ "$id" != "$sa" ] && [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
+  [[ "$subject" =~ ^[0-9]+$ ]] && [ "$email" != - ] || return 0
+  # Not signed in, or not as an admin: the not-started message says how.
+  fc workload-identity-binding list >/dev/null 2>&1 || return 0
+  if out="$(fc workload-identity-binding get "$id" 2>&1)"; then
+    if grep -qE "Subject: *${subject}([^0-9]|\$)" <<<"$out"; then
+      echo "Fireworks binding $id already binds this VM's identity."
+      bound=1
+    else
+      echo
+      echo "Fireworks account \"$account\" already has a binding $id, for another identity. Not changing it: delete it (firectl -a $account workload-identity-binding delete $id) or name another fireworks_service_account, then rerun."
+    fi
+    return 0
+  elif ! grep -qiE 'not ?found' <<<"$out"; then
+    echo
+    echo "Couldn't check Fireworks binding $id, so not creating it:"
+    printf '%s\n' "$out" | sed 's/^/  /'
+    return 0
+  fi
+  echo
+  echo "Bind this VM's identity ($email) to Fireworks account \"$account\" as service account $id (role user; keys last 5 minutes)."
+  if [ "$yes" != 1 ]; then
+    [ -t 0 ] || { echo "Not binding without a terminal to confirm: rerun with --yes, or run the commands below."; return 0; }
+    read -r -p "Create it now? [y/N] " answer
+    case "$answer" in y | Y | yes) ;; *) return 0 ;; esac
+  fi
+  # Create the service account only when it is missing: any other failure
+  # (permissions, the network) is reported as it is.
+  if ! out="$(fc user get "$id" 2>&1)"; then
+    if ! grep -qiE 'not ?found' <<<"$out"; then
+      echo "Couldn't check Fireworks service account $id, so not creating the binding:"
+      printf '%s\n' "$out" | sed 's/^/  /'
+      return 0
+    fi
+    if ! fc user create --service-account --user-id "$id" --role user >/dev/null 2>"$scratch/firectl.err"; then
+      echo "Couldn't create service account $id:"
+      sed 's/^/  /' "$scratch/firectl.err"
+      return 0
+    fi
+  fi
+  if ! fc workload-identity-binding create "$id" --preset google --subject "$subject" --claim "email=$email" --service-account "$id" >/dev/null 2>"$scratch/firectl.err"; then
+    echo "Couldn't create binding $id:"
+    sed 's/^/  /' "$scratch/firectl.err"
+    return 0
+  fi
+  echo "Created Fireworks binding $id. The runtime starts within a minute or two."
+  bound=1
+}
+
 # runtime_log: the runtime's latest start, exit and pairing lines, newest
 # first. Fails when the log can't be read (logging off, no permission).
 # The VM is in the customer's project and logs there; Fireworks' Chronosphere
@@ -526,6 +653,7 @@ runtime_state() {
     *) echo exited ;;
   esac
 }
+[ "$(runtime_state)" = running ] || bind_identity
 pairing_pin() { runtime_log | grep -o 'fireside://connect[^[:space:]]*' | head -1 | sed -n 's/.*pin=sha256%3A\([0-9a-fA-F]\{64\}\).*/\1/p' | tr 'A-F' 'a-f'; }
 
 # The API, through an IAP tunnel to a free local port. Ready = it completes a
@@ -596,16 +724,27 @@ if [ "$ready" = 0 ]; then
     unreadable) [ "$api_state" != down ] || echo "The API did not answer through the tunnel within $wait_minutes min." ;;
     exited) echo "The runtime started and then stopped; its log says why: terraform output -raw logs_command" ;;
     none)
-      wif="$(terraform output -json wif_identity)"
-      cat <<EOF
-The runtime has not started yet. Usually this means Fireworks has not bound
-the VM's identity to account "$account". Send your Fireworks contact this
-identity:
-
-$wif
-
-The runtime starts by itself once the binding is active.
+      commands="$(terraform output -raw binding_commands)"
+      if [ "$bound" = 1 ]; then
+        cat <<EOF
+The runtime has not started yet, though its Fireworks binding exists. It may
+need a few more minutes: rerun to wait again, or read the boot log.
 EOF
+      else
+        cat <<EOF
+The runtime has not started yet. Usually this means the VM's identity is not
+bound to Fireworks account "$account" yet. An admin of that account binds it
+with firectl (a user-role service account, then the binding):
+
+$commands
+
+The runtime starts by itself once the binding exists. Bindings created this
+way grant 5-minute keys, which the default credential_refresh_minutes (1) fits.
+EOF
+        if [ "$bind" = 1 ] && ! grep -q '^#' <<<"$commands"; then
+          echo "Or sign in as that admin (firectl signin --account-id $account) and rerun: this script then creates it."
+        fi
+      fi
       if [ "$(setting release_images terraform.tfvars | unquote || true)" = oidc ] && [ -z "${FIREWORKS_API_KEY:-}" ]; then
         cat <<EOF
 Or Fireside isn't enabled for account "$account" yet, so the VM can't pull its
@@ -617,7 +756,9 @@ EOF
   esac
   cat <<EOF
 
-Rerun this script (nothing changes) to wait again, or read the boot log:
+Rerun this script (nothing changes) to wait again:
+  cd $(printf %q "$PWD") && $retry
+or read the boot log:
   $boot_log
 EOF
   exit 0

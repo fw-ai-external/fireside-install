@@ -196,15 +196,15 @@ variable "fireworks_service_account" {
 }
 
 variable "credential_ttl_minutes" {
-  description = "Lifetime the VM asks for each short-lived Fireworks key. Fireworks may grant less (the binding's max_key_ttl)."
+  description = "Lifetime the VM asks for each short-lived Fireworks key. Fireworks may grant less (the binding's max_key_ttl). Null: 5 minutes, or three renewals if that is longer."
   type        = number
-  default     = 60
+  default     = null
 }
 
 variable "credential_refresh_minutes" {
   description = "How often the VM renews its key; at most a third of credential_ttl_minutes. Lower it if Fireworks grants keys shorter than two renewals."
   type        = number
-  default     = 15
+  default     = 1
 }
 
 variable "allow_unsigned_images" {

@@ -1,37 +1,37 @@
 {
   "schema": 1,
   "product": "gcp",
-  "version": "0.1.4",
-  "commit": "dd9957875cb1854ad17196c16a7c02cac7ee9b14",
-  "images_commit": "dd9957875cb1854ad17196c16a7c02cac7ee9b14",
+  "version": "0.1.5",
+  "commit": "d60e86183b413ef6e3bf53faedf16f0055b94f73",
+  "images_commit": "d60e86183b413ef6e3bf53faedf16f0055b94f73",
   "images": {
     "fireside-bij": {
-      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-bij@sha256:91791577e3117bc942a0db2c774af5a745065121a720ff7bd9ce197ddd2bdc0f",
+      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-bij@sha256:2d34e96664c4c7e2c50abc49aa4b3a59cfce5ddecfb8d89c9e8a1063c2bd5c12",
       "repository": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-bij",
-      "digest": "sha256:91791577e3117bc942a0db2c774af5a745065121a720ff7bd9ce197ddd2bdc0f",
-      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-bij@sha256:91791577e3117bc942a0db2c774af5a745065121a720ff7bd9ce197ddd2bdc0f",
+      "digest": "sha256:2d34e96664c4c7e2c50abc49aa4b3a59cfce5ddecfb8d89c9e8a1063c2bd5c12",
+      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-bij@sha256:2d34e96664c4c7e2c50abc49aa4b3a59cfce5ddecfb8d89c9e8a1063c2bd5c12",
       "platforms": {
-        "linux/amd64": "sha256:2650e7834d6a7df0d81b42fd998d2db918800d341d568f3545f52bb80b90758c",
-        "linux/arm64": "sha256:d60965bc22448df4eb777b41db270e2c2094d53eabd6b5663a5846858d35fb39"
+        "linux/amd64": "sha256:6111655f106aeb6fe85597ba36c798b1175d7731d11f4643e5328c5db87e874a",
+        "linux/arm64": "sha256:f61453c05dbcaef99b996fd229ecf62efc5b6ffc291d369bb49cc1ea7026c9e0"
       }
     },
     "fireside-runtime": {
-      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-runtime@sha256:da985e9e3906878e7d43c966b21091f9f3fedf20dc6fbb3dce96ddd0239ccac1",
+      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-runtime@sha256:48d3a17f71281b4c80fcfef83ca09caa33dbef76f4eabd9ecb2393fbba35663d",
       "repository": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-runtime",
-      "digest": "sha256:da985e9e3906878e7d43c966b21091f9f3fedf20dc6fbb3dce96ddd0239ccac1",
-      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-runtime@sha256:da985e9e3906878e7d43c966b21091f9f3fedf20dc6fbb3dce96ddd0239ccac1",
+      "digest": "sha256:48d3a17f71281b4c80fcfef83ca09caa33dbef76f4eabd9ecb2393fbba35663d",
+      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-runtime@sha256:48d3a17f71281b4c80fcfef83ca09caa33dbef76f4eabd9ecb2393fbba35663d",
       "platforms": {
-        "linux/amd64": "sha256:eed9b9eb6131a237a4277b34484778dac808edf9507d134678b4215d2d3c2e01",
-        "linux/arm64": "sha256:8d4d68700aeadd8836bed72b04bccee5c32320094e86c04048c1a420bfaef39a"
+        "linux/amd64": "sha256:305096bf0d227aa0587f062321e7eeb997cbafe231a12f8eea4a97cc9d8330b1",
+        "linux/arm64": "sha256:192a196b772672316447de2427d6899d7bce8871fac48b7233ea456ca64a75ca"
       }
     },
     "fireside-training": {
-      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-training@sha256:7e7e8061bb5ee03c7db969458bab4b8e88d5ae6cc37c58b08977bd88b06b58d2",
+      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-training@sha256:8952a729444dc0fdc4a94a5758f90c6d51fe6cc7648923e3e7c76fd266458553",
       "repository": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-training",
-      "digest": "sha256:7e7e8061bb5ee03c7db969458bab4b8e88d5ae6cc37c58b08977bd88b06b58d2",
-      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-training@sha256:7e7e8061bb5ee03c7db969458bab4b8e88d5ae6cc37c58b08977bd88b06b58d2",
+      "digest": "sha256:8952a729444dc0fdc4a94a5758f90c6d51fe6cc7648923e3e7c76fd266458553",
+      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-training@sha256:8952a729444dc0fdc4a94a5758f90c6d51fe6cc7648923e3e7c76fd266458553",
       "platforms": {
-        "linux/amd64": "sha256:0b7c15c6dcd5a36bb9e59d12e10a8af9eb0eba58c26befb237f6a097db0969c3"
+        "linux/amd64": "sha256:496e0881148a23846629fda2a181838797e5448d5bffed6efb94bdc8bdc34e4d"
       }
     }
   },
@@ -46,49 +46,49 @@
   },
   "rollback": {
     "supported": true,
-    "from": "0.1.3"
+    "from": "0.1.4"
   },
   "vm_images": {
     "gcp": {
       "project": "fw-fireside-vm-images",
-      "image": "fireside-gcp-0-1-4"
+      "image": "fireside-gcp-0-1-5"
     }
   },
   "files": {
     "fireside-bij-linux-amd64.spdx.json": {
       "kind": "sbom",
-      "sha256": "09345da79084f46a1e6043789518d27cda50e5318c818781d132d863803b971a",
-      "size": 364217
+      "sha256": "1c159606beccf705aaf4c68e86091a33435483116ca51a6f098b68f9745fbbe9",
+      "size": 364190
     },
     "fireside-bij-linux-arm64.spdx.json": {
       "kind": "sbom",
-      "sha256": "5390c1de5fd54e4cee04a9faff20cc5de558ec951e021fc7da96a25370435e11",
-      "size": 364212
+      "sha256": "c21f4d239e9d54323581ef3fa311a13f2d2b62c3edd833ae1325280f5f161066",
+      "size": 364238
     },
     "fireside-runtime-linux-amd64.spdx.json": {
       "kind": "sbom",
-      "sha256": "da31d7c6457cbd34e7f12465ca73693362c88869802f362b5c9aab44fc60fbdb",
-      "size": 887655
+      "sha256": "7ae93996d745d3df377829e74027641c4bdec1fcbb236d1fd6946ebb34a184b2",
+      "size": 887481
     },
     "fireside-runtime-linux-arm64.spdx.json": {
       "kind": "sbom",
-      "sha256": "1e2b2a7c7dc203e680b513e87c294a60612b67b127c9bc45b485c0c1b81cd53e",
-      "size": 887475
+      "sha256": "2ba7686a6f3ad6056af2d6ba3c0a9ff00077ddf092a6aa508f30d12ec0407f70",
+      "size": 887551
     },
-    "fireside-vm-0.1.4-gcp.spdx.json": {
+    "fireside-vm-0.1.5-gcp.spdx.json": {
       "kind": "sbom",
-      "sha256": "09b8bd604d3f2bfae06ccfd7dd05000da273f7502db44f1d32220758c733996c",
-      "size": 2534178
+      "sha256": "daac1435a6bdcd8257c7fa78b72a33030e8d1747989dd01a2cf157da94ecbf21",
+      "size": 2515451
     },
-    "fireside-continual-learning-0.1.4.tar.gz": {
+    "fireside-continual-learning-0.1.5.tar.gz": {
       "kind": "continual-learning",
-      "sha256": "4f0b7ba7f216bda0bd986da8d442faf6b6e31c4b02fa2e68a297e15f7372da69",
-      "size": 14795
+      "sha256": "ce472de14741955e079d6e4e0e71aad36689a428ab473ed7d9e8908866558645",
+      "size": 14796
     },
-    "fireside-infra-gcp-0.1.4.tar.gz": {
+    "fireside-infra-gcp-0.1.5.tar.gz": {
       "kind": "terraform",
-      "sha256": "e91cf3bcac6081672275a532f3d95a8a4029a0c1f1e55d695185345214710861",
-      "size": 107386
+      "sha256": "c2afe623398c07e894ecfa0c4481e192ce0a829daee1bb5b61f16f69bb2a417f",
+      "size": 114145
     }
   }
 }

@@ -16,7 +16,9 @@ module "host" {
   artifact_root        = local.artifact_root
   fireworks_account_id = var.fireworks_account_id
   fireworks_base_url   = var.fireworks_base_url
-  job_environment      = var.job_environment
+  job_environment = merge(var.job_environment, var.gcs_video_prefix == null ? {} : {
+    FIRESIDE_GCS_VIDEO_PREFIX = var.gcs_video_prefix
+  })
   # Tokenizers an administrator enabled for models the job image does not bake.
   tokenizer_download_models = var.tokenizer_download_models
   egress_proxy              = var.egress_proxy

@@ -183,13 +183,25 @@ variable "fireworks_token_url" {
 }
 
 variable "fireside_registry" {
-  description = "The Fireside release registry, as <host>/<project>/<repository> (for example us-docker.pkg.dev/fw-fireside-images/fireside). Images under it are pulled with a Fireworks OIDC token: before each start the host's Fireworks key asks Fireworks for one for fireworks_account_id (the account needs the allow-fireside entitlement), Google STS exchanges it for about an hour of read on the release repository, and Docker logs in with it (scripts/fireside-registry-login.sh). Runs before pre_start_scripts. Null: no such login."
+  description = "The Fireside release registry, as <host>/<project>/<repository> (for example us-docker.pkg.dev/fw-fireside-images/fireside). Images under it are pulled with a Fireworks OIDC token: before each start the host's Fireworks key asks Fireworks for one for fireworks_account_id (the account needs the allow-fireside entitlement), Google STS exchanges it for about an hour of read on the release repository, and Docker logs in with it (scripts/fireside-registry-login.sh). An ECR registry (<account>.dkr.ecr.<region>.amazonaws.com/<path>) needs fireside_registry_role_arn: AWS STS exchanges the token for an hour of that role instead (scripts/fireside-ecr-login.sh), and Docker logs out once prepare.sh has pulled. Runs before pre_start_scripts. Null: no such login."
   type        = string
   default     = null
 
   validation {
     condition     = var.fireside_registry == null || can(regex("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$", coalesce(var.fireside_registry, "-")))
     error_message = "fireside_registry is <host>/<path>, such as us-docker.pkg.dev/fw-fireside-images/fireside, with no scheme, tag or trailing slash."
+  }
+}
+
+variable "fireside_registry_role_arn" {
+  description = "With an ECR fireside_registry: the release account's pull role (arn:aws:iam::<account>:role/fireside-release-ecr-pull) that the Fireworks token is exchanged for with sts:AssumeRoleWithWebIdentity, for an hour and with no session tags. Null with any other registry."
+  type        = string
+  default     = null
+
+  validation {
+    condition = (var.fireside_registry_role_arn != null) == can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/", coalesce(var.fireside_registry, "-"))) && (
+    var.fireside_registry_role_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", coalesce(var.fireside_registry_role_arn, "-"))))
+    error_message = "fireside_registry_role_arn is an IAM role ARN, set exactly when fireside_registry is an ECR registry (<account>.dkr.ecr.<region>.amazonaws.com/<path>)."
   }
 }
 
@@ -308,23 +320,23 @@ variable "poll_seconds" {
 }
 
 variable "credential_ttl_minutes" {
-  description = "How long each exchanged key lives. Fireworks caps it at the binding's max_key_ttl."
+  description = "How long each exchanged key lives. Fireworks caps it at the binding's max_key_ttl, which is 5 minutes for a binding created with firectl. Null: 5 minutes, or three renewals (credential_refresh_minutes) if that is longer, so a renewal interval set before this default keeps planning."
   type        = number
-  default     = 60
+  default     = null
 
   validation {
-    condition     = var.credential_ttl_minutes >= 10 && var.credential_ttl_minutes <= 1440 && floor(var.credential_ttl_minutes) == var.credential_ttl_minutes
-    error_message = "credential_ttl_minutes must be a whole number between 10 and 1440."
+    condition     = var.credential_ttl_minutes == null || (coalesce(var.credential_ttl_minutes, 5) >= 5 && coalesce(var.credential_ttl_minutes, 5) <= 1440 && floor(coalesce(var.credential_ttl_minutes, 5)) == coalesce(var.credential_ttl_minutes, 5))
+    error_message = "credential_ttl_minutes must be a whole number between 5 (the shortest key Fireworks grants) and 1440."
   }
 }
 
 variable "credential_refresh_minutes" {
-  description = "How often the host exchanges its identity for a new key. At most a third of credential_ttl_minutes, so a failed renewal or two leaves the key in use valid."
+  description = "How often the host exchanges its identity for a new key. At most a third of credential_ttl_minutes, so a failed renewal or two leaves the key in use valid. The default fits the 5-minute keys of a binding created with firectl (Fireworks caps each key at the binding's max_key_ttl)."
   type        = number
-  default     = 15
+  default     = 1
 
   validation {
-    condition     = var.credential_refresh_minutes >= 1 && floor(var.credential_refresh_minutes) == var.credential_refresh_minutes && var.credential_refresh_minutes * 3 <= var.credential_ttl_minutes
+    condition     = var.credential_refresh_minutes >= 1 && floor(var.credential_refresh_minutes) == var.credential_refresh_minutes && (var.credential_ttl_minutes == null || var.credential_refresh_minutes * 3 <= coalesce(var.credential_ttl_minutes, 0))
     error_message = "credential_refresh_minutes must be a whole number of at least 1 and at most a third of credential_ttl_minutes."
   }
 }

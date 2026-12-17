@@ -162,6 +162,23 @@ variable "dataset_buckets" {
   default     = []
 }
 
+variable "gcs_video_prefix" {
+  description = "One directory in an approved dataset bucket for signing GCS video GETs at batch dispatch. All job submitters can use its videos. Null disables signing."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.gcs_video_prefix == null ? true : (
+      var.workload != "training" &&
+      can(regex("^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/([A-Za-z0-9._-]+/)+$", var.gcs_video_prefix)) &&
+      alltrue([for label in split(".", try(split("/", var.gcs_video_prefix)[2], "")) : length(label) > 0 && length(label) <= 63]) &&
+      alltrue([for part in split("/", var.gcs_video_prefix) : !contains([".", ".."], part)]) &&
+      contains(var.dataset_buckets, try(split("/", var.gcs_video_prefix)[2], ""))
+    )
+    error_message = "gcs_video_prefix needs a batch-enabled VM and one gs://bucket/directory/ in dataset_buckets, without dot segments or wildcards."
+  }
+}
+
 variable "job_submitters" {
   description = "Who may submit and cancel jobs (object user on the artifact bucket), e.g. group:ml-team@example.com."
   type        = set(string)
@@ -210,15 +227,15 @@ variable "poll_seconds" {
 }
 
 variable "credential_ttl_minutes" {
-  description = "How long each short-lived Fireworks key lives. Fireworks caps it at the binding's max_key_ttl."
+  description = "How long each short-lived Fireworks key lives. Fireworks caps it at the binding's max_key_ttl. Null: 5 minutes, or three renewals if that is longer."
   type        = number
-  default     = 60
+  default     = null
 }
 
 variable "credential_refresh_minutes" {
   description = "How often the VM exchanges its identity for a new key; at most a third of credential_ttl_minutes."
   type        = number
-  default     = 15
+  default     = 1
 }
 
 variable "cloud_logging" {
@@ -243,6 +260,10 @@ variable "job_environment" {
   description = "Non-secret job image settings, passed to the common runtime host. Never include credentials; FIREWORKS_*, CUSTOMER_HOSTED_* and WORKLOAD are reserved."
   type        = map(string)
   default     = {}
+  validation {
+    condition     = !contains(keys(var.job_environment), "FIRESIDE_GCS_VIDEO_PREFIX") && !contains(keys(var.job_environment), "FIRESIDE_S3_VIDEO_PREFIX")
+    error_message = "Set gcs_video_prefix to authorize video signing on this VM."
+  }
 }
 
 variable "tokenizer_download_models" {
@@ -292,9 +313,14 @@ variable "wif_audience" {
 }
 
 variable "fireworks_service_account" {
-  description = "Optional check: the Fireworks service account of the binding the instance's token matches. Fireworks refuses the exchange if it names another one; it never chooses between bindings. Null: no check."
+  description = "The Fireworks service account of the binding the instance's token matches, sent with each exchange: a user ID, or accounts/<account>/users/<id>. Fireworks refuses the exchange if it names another one. A binding created with firectl (binding_commands) is found only by the accounts/<account>/users/<id> form. Null: none is sent, which only a binding Fireworks configured accepts."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.fireworks_service_account == null || can(regex("^(accounts/[a-z0-9][a-z0-9-]*/users/)?[A-Za-z0-9][A-Za-z0-9._-]*$", var.fireworks_service_account))
+    error_message = "fireworks_service_account is a user ID or accounts/<account>/users/<id>."
+  }
 }
 
 variable "api_port" {

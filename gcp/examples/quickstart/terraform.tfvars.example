@@ -20,9 +20,15 @@ subnet_cidr          = "10.10.0.0/24"
 # release_images     = "vm_image"
 fireworks_account_id = "acme"
 dataset_buckets      = ["acme-training-data"]
+# Batch only. Every submitter can send these videos for inference.
+# gcs_video_prefix   = "gs://acme-training-data/clips/"
 job_submitters       = ["group:ml-team@acme.example"]
+# The Fireworks service account of the VM's binding; terraform output
+# binding_commands creates both with firectl. Remove it only for a binding
+# Fireworks configured without one.
+fireworks_service_account = "fireside-runtime"
 
 # Key renewal. Lower the interval if Fireworks grants keys shorter than two
 # renewals (the binding's max_key_ttl); the boot log names a value that fits.
-# credential_ttl_minutes     = 60
-# credential_refresh_minutes = 15
+# credential_ttl_minutes     = 5
+# credential_refresh_minutes = 1

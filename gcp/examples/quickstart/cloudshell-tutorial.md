@@ -9,9 +9,25 @@ which already carries the runtime and job images.
 Terraform's state goes to a bucket in your project, so you can upgrade or
 remove the install later from any Cloud Shell session.
 
+## Where to run the commands
+
+Every command here runs in the quickstart directory the link opened. The
+release link clones the install repository into `~/cloudshell_open`, so in
+the terminal:
+
+```bash
+cd ~/cloudshell_open/fireside-install/gcp/examples/quickstart
+ls install.sh terraform.tfvars.example
+```
+
+`ls` should list both files. If you opened a release link more than once,
+`ls ~/cloudshell_open` shows each copy; use the one for the release you are
+installing. In a new Cloud Shell session, `cd` there again first.
+
 ## One command
 
-To skip the steps below, run the installer. It signs in if needed, writes
+To skip the steps below, run the installer from the quickstart directory. It
+signs in if needed, writes
 `terraform.tfvars`, shows Terraform's plan and applies it once you type
 `yes`, and waits for the runtime:
 
@@ -22,8 +38,8 @@ To skip the steps below, run the installer. It signs in if needed, writes
 
 It prints how to reach the API through an IAP tunnel, with the API's
 certificate checked against the pin in the runtime's log and saved as
-`fireside-ca.pem`, or, if the runtime has not started, the `wif_identity` to
-send Fireworks. Rerunning it keeps the settings already in `terraform.tfvars`;
+`fireside-ca.pem`, or, if the runtime has not started, the `firectl` commands
+that bind the VM's identity to your Fireworks account. Rerunning it keeps the settings already in `terraform.tfvars`;
 a flag that changes one needs `--replace`. `--plan` changes nothing.
 `./install.sh --help` lists the options (region, API auth and role,
 `--no-api`, `--plan`, `--yes`).
@@ -117,19 +133,33 @@ creates the state bucket `<project>-fireside-tfstate`.
 ## The Fireworks binding
 
 No API key is stored. The VM exchanges its service account's identity for
-short-lived Fireworks keys. Send the `wif_identity` the apply printed to your
-Fireworks contact:
+short-lived Fireworks keys. An admin of your Fireworks account creates the
+binding with `firectl`; print the commands from the quickstart directory:
 
 ```bash
-terraform output -json wif_identity
+cd ~/cloudshell_open/fireside-install/gcp/examples/quickstart
+terraform output -raw binding_commands
 ```
 
-The VM starts its runtime once Fireworks reports the binding active.
+They create a user-role service account (`fireworks_service_account`,
+`fireside-runtime` as `terraform.tfvars.example` and `install.sh` set it) and
+the binding. If `firectl` is signed in as an admin of the account
+(`firectl signin --account-id <account>`), `install.sh` creates them itself. A binding
+created this way grants 5-minute keys and expects the default `wif_audience`
+(`https://api.fireworks.ai`); with another audience the output says so, and
+Fireworks creates the binding instead. The VM names that service account with its account
+(`accounts/<account>/users/fireside-runtime`) when it asks for a key, since
+Fireworks finds the binding only that way, and the default
+`credential_refresh_minutes` (1) fits the keys. If
+you set it higher in `terraform.tfvars` here, set it back to 1 or 2 and
+run `./cloudshell.sh apply` again. The VM starts its runtime once the binding
+exists.
 
 ## Upgrade later
 
-Open the new release's link, put its `fireside-release.json` here, set the
-project, and run `./cloudshell.sh apply`: it fetches the `terraform.tfvars`
+Open the new release's link, `cd` into its quickstart directory
+(`~/cloudshell_open/...`, as above), put its `fireside-release.json` there, set
+the project, and run `./cloudshell.sh apply`: it fetches the `terraform.tfvars`
 it saved next to the state. The VM is replaced
 with the new image; the work disk, and with it Temporal's database and your
 running jobs, carries over.

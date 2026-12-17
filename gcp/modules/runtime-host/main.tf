@@ -68,6 +68,16 @@ locals {
   signing_env_rendered = var.cosign_mirror == null ? local.signing_env : replace(local.signing_env,
   "COSIGN_IMAGE=${local.cosign_image}", "COSIGN_IMAGE=${var.cosign_mirror}@${split("@", local.cosign_image)[1]}")
 
+  # The release registry login: Google STS (fireside-registry-login.sh), or
+  # for an ECR registry AWS STS (fireside-ecr-login.sh). The ECR login is
+  # removed once prepare.sh has pulled, so the role's ECR password does not
+  # outlive the start.
+  fireside_ecr = var.fireside_registry_role_arn != null
+  fireside_registry_login = var.fireside_registry == null ? null : file(
+    "${path.module}/scripts/${local.fireside_ecr ? "fireside-ecr-login.sh" : "fireside-registry-login.sh"}"
+  )
+  fireside_ecr_logout = local.fireside_ecr ? "ExecStartPre=-/usr/bin/docker logout ${split("/", var.fireside_registry)[0]}\n" : ""
+
   # Renews the key (key_timer output).
   key_timer = <<-EOT
     [Unit]
@@ -86,7 +96,7 @@ locals {
   key_env = {
     WIF_AUDIENCE           = var.wif_audience
     FIREWORKS_TOKEN_URL    = var.fireworks_token_url
-    CREDENTIAL_TTL_SECONDS = tostring(var.credential_ttl_minutes * 60)
+    CREDENTIAL_TTL_SECONDS = tostring(coalesce(var.credential_ttl_minutes, max(5, var.credential_refresh_minutes * 3)) * 60)
     # The renewal interval, so the exchange can refuse a grant too short for it.
     # In minutes, as the timer and CloudFormation's CredentialRefreshMinutes have it.
     CREDENTIAL_REFRESH_MINUTES = tostring(var.credential_refresh_minutes)
@@ -131,6 +141,7 @@ locals {
       FIREWORKS_ACCOUNT_ID = var.fireworks_account_id
       FIREWORKS_API_URL    = coalesce(var.fireworks_base_url, "https://api.fireworks.ai")
     } : {},
+    local.fireside_ecr ? { FIRESIDE_REGISTRY_ROLE_ARN = var.fireside_registry_role_arn } : {},
     # Without a Fireside VM image: the signed release from the user data.
     var.release_manifest != null ? { RELEASE_MANIFEST = local.release_manifest_path } : {},
     var.host_env,
@@ -236,7 +247,7 @@ locals {
       ExecStartPre=-/usr/bin/docker rm -f ${var.name}
       ${local.pre_start}# Mount the work disk, pull the images, prepare the directories, get a key.
       ExecStartPre=/bin/bash ${local.console} ${local.config_dir}/prepare.sh
-      # The first pull of a multi-GB job image takes minutes; systemd's 90 s
+      ${local.fireside_ecr_logout}# The first pull of a multi-GB job image takes minutes; systemd's 90 s
       # default would kill it and every retry would start over.
       TimeoutStartSec=30min
       ExecStart=/bin/bash ${local.config_dir}/run.sh
@@ -309,7 +320,7 @@ locals {
       "${local.config_dir}/identity-token.sh"                 = var.identity_token_script
     },
     { for script, content in var.pre_start_scripts : "${local.config_dir}/${script}" => content },
-    var.fireside_registry != null ? { "${local.config_dir}/fireside-registry-login.sh" = file("${path.module}/scripts/fireside-registry-login.sh") } : {},
+    var.fireside_registry != null ? { "${local.config_dir}/fireside-registry-login.sh" = local.fireside_registry_login } : {},
     local.archive_logs ? { "${local.config_dir}/archive-logs.sh" = file("${path.module}/scripts/archive-logs.sh") } : {},
     # With trust_root_in_image, verify-release.sh reads the VM image's copy.
     { for f in ["trusted_root.json", "cosign.pub"] : "${local.config_dir}/release-signing/${f}" => file("${path.module}/release-signing/${f}") if fileexists("${path.module}/release-signing/${f}") && !(var.trust_root_in_image && f == "trusted_root.json") },

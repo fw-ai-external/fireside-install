@@ -47,3 +47,8 @@ output "release_signing_mode" {
   description = "signing.env's SIGNING_MODE: empty while releases are unsigned, else keyless or kms. When set, verify-release.sh checks every release image against the signed manifest (release_manifest) unless allow_unsigned_images."
   value       = regex("(?m)^SIGNING_MODE=([^\n]*)$", local.signing_env)[0]
 }
+
+output "trusted_root" {
+  description = "Sigstore's trust root (release-signing/trusted_root.json), for a host whose user data can't carry it and whose VM image doesn't either: infra/aws/runtime_vm delivers it beside the signed release manifest."
+  value       = file("${path.module}/release-signing/trusted_root.json")
+}

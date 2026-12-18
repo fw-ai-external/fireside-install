@@ -1,6 +1,6 @@
 #!/bin/bash
 # One-step Fireside install on GCP: writes terraform.tfvars, applies this
-# quickstart (./cloudshell.sh apply), waits for the runtime and prints how to
+# quickstart (./apply.sh apply), waits for the runtime and prints how to
 # reach it.
 #
 #   ./install.sh --project <id> --fireworks-account <id> \
@@ -153,6 +153,14 @@ STATE_PREFIX="${STATE_PREFIX:-fireside}"
 # resources: the project and both state settings, defaults included, so a
 # shell with other STATE_* values set can't point the retry elsewhere.
 retry="STATE_BUCKET=$(printf %q "$STATE_BUCKET") STATE_PREFIX=$(printf %q "$STATE_PREFIX") ./install.sh --project $(printf %q "$project")"
+# The one-line installer (install.sh at the package's root) names the Terraform
+# it fetched, which is on PATH only for this run: the retry puts it back.
+if [ -n "${FIRESIDE_TERRAFORM_DIR:-}" ]; then
+  retry="PATH=$(printf %q "$FIRESIDE_TERRAFORM_DIR"):\$PATH $retry"
+fi
+# From this directory, wherever the terminal is: its terraform.tfvars holds
+# the settings to resume with.
+retry="cd $(printf %q "$PWD") && $retry"
 
 scratch="$(mktemp -d)"
 stage="" tunnel_pid="" pending=0 applying=0
@@ -160,7 +168,7 @@ progress="$scratch/apply-progress"
 cleanup() {
   [ -z "$tunnel_pid" ] || kill "$tunnel_pid" 2>/dev/null || true
   [ -z "$stage" ] || rm -rf "$stage"
-  # cloudshell.sh stopped before it was done. Until Terraform starts applying
+  # apply.sh stopped before it was done. Until Terraform starts applying
   # (plan declined or failed, interrupted before the apply), nothing changed:
   # put the old terraform.tfvars back. Once it has started, the new settings
   # may be live, and putting the old file back would make the next apply undo
@@ -297,7 +305,7 @@ norm() { printf 'x = %s\n' "$1" >"$scratch/norm"; tfv get x "$scratch/norm"; }
 unquote() { sed 's/^"\(.*\)"$/\1/'; }
 hcl_list() { local out="" x; for x in "$@"; do out+="${out:+, }\"$x\""; done; echo "[$out]"; }
 
-# Start from what is installed: terraform.tfvars here, or the copy cloudshell.sh
+# Start from what is installed: terraform.tfvars here, or the copy apply.sh
 # saved next to the state.
 base="$scratch/base.tfvars"
 if [ -f terraform.tfvars ]; then
@@ -495,7 +503,7 @@ export STATE_LOCATION="${STATE_LOCATION:-$region}"
 [ "$yes" = 0 ] || export AUTO_APPROVE=1
 if [ "$action" = plan ]; then
   if [ -f terraform.tfvars ] && cmp -s "$candidate" terraform.tfvars; then
-    ./cloudshell.sh plan
+    ./apply.sh plan
   else
     # Plan with the new settings in a copy beside this directory (the modules'
     # relative sources still resolve), so terraform.tfvars stays as it is.
@@ -503,12 +511,12 @@ if [ "$action" = plan ]; then
     tar -cf - --exclude=.terraform --exclude=terraform.tfvars --exclude=backend_override.tf . | tar -xf - -C "$stage"
     cp "$candidate" "$stage/terraform.tfvars"
     echo "Planning with the settings above in a temporary copy; terraform.tfvars is unchanged."
-    "$stage/cloudshell.sh" plan
+    "$stage/apply.sh" plan
   fi
   exit 0
 fi
 
-# cloudshell.sh applies terraform.tfvars, so the new settings go there for the
+# apply.sh applies terraform.tfvars, so the new settings go there for the
 # apply. It records in APPLY_PROGRESS when Terraform starts applying; if it
 # stops before that, cleanup puts the previous file back.
 changed=0
@@ -519,7 +527,7 @@ if ! cmp -s "$candidate" terraform.tfvars 2>/dev/null; then
   cp "$candidate" terraform.tfvars
 fi
 applying=1
-APPLY_PROGRESS="$progress" ./cloudshell.sh apply
+APPLY_PROGRESS="$progress" ./apply.sh apply
 pending=0 applying=0
 if [ "$changed" = 1 ] && [ -f "$scratch/previous.tfvars" ]; then
   cp "$scratch/previous.tfvars" terraform.tfvars.bak
@@ -757,7 +765,7 @@ EOF
   cat <<EOF
 
 Rerun this script (nothing changes) to wait again:
-  cd $(printf %q "$PWD") && $retry
+  $retry
 or read the boot log:
   $boot_log
 EOF
@@ -836,7 +844,7 @@ if [ "$api_auth" = fireworks ]; then
        firectl signin --account-id $account
        SSL_CERT_FILE=$ca firectl --server $api_hostname:$api_port --account-id $account list datasets
        curl --cacert $ca -H "Authorization: Bearer \$(firectl token)" $api_url/v1/runtime
-     (SSL_CERT_FILE works on Linux, Cloud Shell included; on macOS add the certificate to your keychain instead.)
+     (SSL_CERT_FILE works on Linux; on macOS add the certificate to your keychain instead.)
 EOF
 else
   cat <<EOF

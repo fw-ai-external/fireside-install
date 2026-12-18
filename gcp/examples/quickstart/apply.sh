@@ -1,11 +1,11 @@
 #!/bin/bash
-# Applies this quickstart from Google Cloud Shell (the "Open in Cloud Shell"
-# link, cloudshell-tutorial.md), with Terraform's state in a bucket in your
-# project. Cloud Shell opens a link from outside Google in a temporary home
-# that is deleted when the session ends, so state kept there would be lost
-# and the next apply could not upgrade or remove what this one made.
+# Applies this quickstart with Terraform's state in a bucket in your project,
+# so any machine signed in to the project (your laptop, a CI runner, Cloud
+# Shell) can later upgrade or remove what this apply made: the state is never
+# only on the machine that ran it. install.sh runs it; run it yourself to
+# apply a terraform.tfvars you wrote.
 #
-#   ./cloudshell.sh plan | apply
+#   ./apply.sh plan | apply
 #
 # Settings (environment):
 #   PROJECT_ID     your project                      gcloud's current project
@@ -31,26 +31,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-die() { echo "cloudshell.sh: $*" >&2; exit 1; }
+die() { echo "apply.sh: $*" >&2; exit 1; }
 action="${1:-}"
 case "$action" in plan | apply) ;; *) die "usage: $0 plan | apply" ;; esac
 
-command -v gcloud >/dev/null || die "needs gcloud (Cloud Shell has it)"
-# How to install Terraform on Cloud Shell (Debian or Ubuntu); elsewhere, see
-# https://developer.hashicorp.com/terraform/install.
-# shellcheck disable=SC2016 # printed for the user to run: $(...) stays as is
-install_terraform='install Terraform, then run this again. On Cloud Shell:
-
-  wget -O- https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
-  echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-  sudo apt update && sudo apt install -y terraform
-  terraform version
-
-Elsewhere: https://developer.hashicorp.com/terraform/install'
+command -v gcloud >/dev/null || die "needs gcloud: https://cloud.google.com/sdk/docs/install"
+# The one-line installer (install.sh at the package's root) fetches a pinned
+# Terraform and puts it first on PATH; run by hand, Terraform is yours to install.
+install_terraform='install Terraform 1.9 or later (https://developer.hashicorp.com/terraform/install), then run this again, or install with the one-line installer, which fetches it for you'
 command -v terraform >/dev/null || die "needs Terraform: $install_terraform"
-# Cloud Shell no longer ships Terraform: its `terraform` only prints how to
-# install it, and exits 0. Ask for the version as JSON, which only Terraform
-# prints, before anything reads its output.
+# A `terraform` that isn't Terraform (Cloud Shell's only prints how to install
+# it, and exits 0): ask for the version as JSON, which only Terraform prints,
+# before anything reads its output.
 grep -q '"terraform_version"' <<<"$(terraform version -json 2>/dev/null)" ||
   die "needs Terraform: the terraform here isn't Terraform (Cloud Shell's only prints how to install it). $install_terraform"
 [ -n "$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null)" ] ||
@@ -395,7 +387,7 @@ check_signed_manifest() {
   # Terraform's file functions expand a leading ~/; so does this check.
   case "$signed" in \~/*) signed="$HOME${signed:1}" ;; esac
   if [ ! -f "$signed" ] || [ ! -f "$signed.sigstore.json" ]; then
-    die "release_images = oidc: this release is signed ($mode), and the VM won't start images it can't check against the release's signed manifest, but $signed and $signed.sigstore.json aren't both there. Set signed_release_manifest in terraform.tfvars to the release's signed fireside-release.json, with its .sigstore.json beside it: both are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository. Nothing was created."
+    die "release_images = oidc: this release is signed ($mode), and the VM won't start images it can't check against the release's signed manifest, but $signed and $signed.sigstore.json aren't both there. Set signed_release_manifest in terraform.tfvars to the release's signed fireside-release.json, with its .sigstore.json beside it: both are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the public install repository. Nothing was created."
   fi
 }
 

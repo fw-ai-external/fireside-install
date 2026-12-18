@@ -1,4 +1,4 @@
-# SBOMs for Fireside v0.1.5
+# SBOMs for Fireside v0.1.6
 
 SPDX SBOMs of this release, made by Trivy: one per image platform
 (`<image>-<os>-<arch>.spdx.json`), one per VM image (`fireside-vm-<version>-<cloud>.spdx.json`)
@@ -8,12 +8,12 @@ and one per release file (`<file>.spdx.json`). The training image's is not publi
 
 With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 and jq, in this directory.
 
-1. The manifest, signed keyless, by the release workflow on tag fireside/gcp/v0.1.5. Check the signer against Fireworks'
+1. The manifest, signed keyless, by the release workflow on tag fireside/gcp/v0.1.6. Check the signer against Fireworks'
    documentation, not only against this file, which ships in the same repository:
 
    ```bash
    cosign verify-blob --bundle fireside-release.json.sigstore.json \
-     --certificate-identity https://github.com/fw-ai/fireworks/.github/workflows/cd_rom_release_sign.yml@refs/tags/fireside/gcp/v0.1.5 \
+     --certificate-identity https://github.com/fw-ai/fireworks/.github/workflows/cd_rom_release_sign.yml@refs/tags/fireside/gcp/v0.1.6 \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
      fireside-release.json
    ```
@@ -25,7 +25,7 @@ With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 an
      fireside-release.json | sha256sum -c
    ```
 
-   Listed: `fireside-bij-linux-amd64.spdx.json`, `fireside-bij-linux-arm64.spdx.json`, `fireside-runtime-linux-amd64.spdx.json`, `fireside-runtime-linux-arm64.spdx.json`, `fireside-vm-0.1.5-gcp.spdx.json`.
+   Listed: `fireside-bij-linux-amd64.spdx.json`, `fireside-bij-linux-arm64.spdx.json`, `fireside-runtime-linux-amd64.spdx.json`, `fireside-runtime-linux-arm64.spdx.json`, `fireside-vm-0.1.6-gcp.spdx.json`.
 
 3. A release file's SBOM is attested to that file (from the GitHub Release). Check
    the attestation, that the file is the one the manifest lists, and that the
@@ -36,7 +36,7 @@ With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 an
    ```bash
    f=<file>
    cosign verify-blob-attestation --bundle "$f.spdx.sigstore.json" --type spdxjson \
-     --certificate-identity https://github.com/fw-ai/fireworks/.github/workflows/cd_rom_release_sign.yml@refs/tags/fireside/gcp/v0.1.5 \
+     --certificate-identity https://github.com/fw-ai/fireworks/.github/workflows/cd_rom_release_sign.yml@refs/tags/fireside/gcp/v0.1.6 \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
      "$f" &&
      jq -r --arg f "$f" '.files[$f].sha256 + "  " + $f' fireside-release.json | sha256sum -c &&

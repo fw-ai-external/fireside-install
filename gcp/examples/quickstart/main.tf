@@ -111,7 +111,7 @@ variable "release_images" {
 }
 
 variable "signed_release_manifest" {
-  description = "With release_images = oidc: the release's signed fireside-release.json, with its bundle (.sigstore.json) beside it. The VM checks the images it pulls against them. The signed manifest and its bundle are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository. Null: the install repository's sbom/fireside-release.json. Required, with its bundle, once releases are signed (runtime_host's signing.env): the plan and cloudshell.sh stop without them, since the VM wouldn't start the images. While releases are unsigned, a missing one only warns."
+  description = "With release_images = oidc: the release's signed fireside-release.json, with its bundle (.sigstore.json) beside it. The VM checks the images it pulls against them. The signed manifest and its bundle are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the public install repository. Null: the install repository's sbom/fireside-release.json. Required, with its bundle, once releases are signed (runtime_host's signing.env): the plan and apply.sh stop without them, since the VM wouldn't start the images. While releases are unsigned, a missing one only warns."
   type        = string
   default     = null
 }
@@ -324,7 +324,7 @@ check "signed_release_manifest" {
     # A signed release with no manifest is an error (output.release), not this
     # warning.
     condition     = !local.oidc || local.release_signature != null || module.runtime.verifies_release_images
-    error_message = "release_images = oidc found no signed manifest with its bundle at ${local.signed_manifest} (.sigstore.json): the VM runs the images unverified while releases are unsigned, and refuses them once hosts enforce signatures. Set signed_release_manifest to the release's signed fireside-release.json. The signed manifest and its bundle are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository."
+    error_message = "release_images = oidc found no signed manifest with its bundle at ${local.signed_manifest} (.sigstore.json): the VM runs the images unverified while releases are unsigned, and refuses them once hosts enforce signatures. Set signed_release_manifest to the release's signed fireside-release.json. The signed manifest and its bundle are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the public install repository."
   }
 }
 
@@ -406,7 +406,7 @@ output "release" {
 
   # release_images = oidc: the VM sends its Fireworks OIDC token to
   # fireside_registry, so that is Fireworks' release project and nothing a
-  # substituted manifest could name (cloudshell.sh checks the same before it
+  # substituted manifest could name (apply.sh checks the same before it
   # mints a token).
   precondition {
     condition     = !local.oidc || can(regex("^us-docker[.]pkg[.]dev/fw-fireside-images/[a-z0-9-]+$", local.fireside_registry))
@@ -420,10 +420,10 @@ output "release" {
 
   # A signed release: the VM checks its images against the signed manifest and
   # won't start them without it, so refuse the plan rather than create a VM
-  # that can't start (cloudshell.sh checks the same before it creates anything).
+  # that can't start (apply.sh checks the same before it creates anything).
   precondition {
     condition     = !local.oidc || !module.runtime.verifies_release_images || local.release_signature != null
-    error_message = "release_images = oidc on a signed release needs its signed manifest and bundle, and ${local.signed_manifest} and ${local.signed_manifest}.sigstore.json aren't both there: the VM would refuse to start its images. Set signed_release_manifest to the release's signed fireside-release.json, with its .sigstore.json beside it. Both are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the Cloud Shell install repository."
+    error_message = "release_images = oidc on a signed release needs its signed manifest and bundle, and ${local.signed_manifest} and ${local.signed_manifest}.sigstore.json aren't both there: the VM would refuse to start its images. Set signed_release_manifest to the release's signed fireside-release.json, with its .sigstore.json beside it. Both are attached to the release (fireside/gcp/v<version> on GitHub) and kept under sbom/ in the public install repository."
   }
 
   # The images the VM runs are the signed manifest's, so the VM's signature

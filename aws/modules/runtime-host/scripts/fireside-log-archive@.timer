@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry BIJ runner log archiving independently of the Runtime
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=10s
+
+[Install]
+WantedBy=timers.target

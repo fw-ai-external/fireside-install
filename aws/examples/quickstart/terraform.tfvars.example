@@ -1,0 +1,36 @@
+region               = "us-east-1"
+availability_zone    = "us-east-1a"
+# Or your own VPC's private subnet instead; its egress controls are then yours
+# (existing-vpc.md).
+# existing_network = {
+#   subnet_id          = "subnet-0123456789abcdef0"
+#   security_group_ids = ["sg-0123456789abcdef0"]
+# }
+# The release you install: its fireside-release.json, next to main.tf by default.
+# release_manifest       = "fireside-release.json"
+# How the instance gets the release's images: its AMI, shared with your account
+# (vm_image, the default), or pulled from the release ECR with a Fireworks OIDC
+# token and verified against the signed manifest, with nothing shared (oidc;
+# us-east-1 only). oidc needs the release's signed fireside-release.json and its
+# .sigstore.json, both attached to the release on GitHub.
+# release_images          = "oidc"
+# signed_release_manifest = "fireside-release.signed.json"
+fireworks_account_id     = "acme"
+# The audience of the host's binding, if Fireworks gave you another than the
+# default. fireworks_service_account is an optional check: the exchange fails
+# if it isn't the matched binding's service account.
+# wif_audience              = "https://api.fireworks.ai"
+# fireworks_service_account = "fireside-runtime"
+# For BIJ qualification, use workload = "batch" and set runtime_image and
+# job_image (BIJ-enabled, in ECR); see ../BATCH-QUALIFICATION.md.
+workload                 = "training"
+dataset_buckets          = ["acme-training-data"]
+job_submitter_role_names = ["ml-team"]
+# Models whose tokenizer the job image doesn't bake: upload the tokenizer files
+# under a prefix, then enable them here. The instance role reads only these prefixes.
+# tokenizer_download_models = { "accounts/fireworks/models/<model>" = "s3://acme-ml-tokenizers/<model>" }
+
+# Key renewal. Lower the interval if Fireworks grants keys shorter than two
+# renewals (the binding's max_key_ttl); the boot log names a value that fits.
+# credential_ttl_minutes     = 5
+# credential_refresh_minutes = 1

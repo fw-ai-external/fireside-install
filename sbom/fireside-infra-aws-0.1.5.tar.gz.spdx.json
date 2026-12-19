@@ -1,0 +1,40 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "/work/fs",
+  "documentNamespace": "http://trivy.dev/filesystem//work/fs-19acb7c5-6f0b-4b37-b520-5be7951363f1",
+  "creationInfo": {
+    "creators": [
+      "Organization: aquasecurity",
+      "Tool: trivy-0.76.2"
+    ],
+    "created": "2026-12-19T08:00:54Z"
+  },
+  "packages": [
+    {
+      "name": "/work/fs",
+      "SPDXID": "SPDXRef-Filesystem-40c0441df3782a01",
+      "downloadLocation": "NONE",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "primaryPackagePurpose": "SOURCE",
+      "annotations": [
+        {
+          "annotator": "Tool: trivy-0.76.2",
+          "annotationDate": "2026-12-19T08:00:54Z",
+          "annotationType": "OTHER",
+          "comment": "SchemaVersion: 2"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relatedSpdxElement": "SPDXRef-Filesystem-40c0441df3782a01",
+      "relationshipType": "DESCRIBES"
+    }
+  ]
+}

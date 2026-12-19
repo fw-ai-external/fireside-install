@@ -1,0 +1,23 @@
+# For the IAM stack that manages the Terraform installer's access.
+# Replace both sample ARNs with the existing profile and its attached role.
+# Append local.fireside_profile_reuse_statements to the installer's policy
+# Statement list before planning the quickstart.
+locals {
+  fireside_profile_reuse_statements = [
+    {
+      Sid      = "ReadFiresideInstanceProfile"
+      Effect   = "Allow"
+      Action   = "iam:GetInstanceProfile"
+      Resource = "arn:aws:iam::123456789012:instance-profile/batch/install-profile"
+    },
+    {
+      Sid      = "PassFiresideRuntimeRoleToEC2"
+      Effect   = "Allow"
+      Action   = "iam:PassRole"
+      Resource = "arn:aws:iam::123456789012:role/batch/runtime"
+      Condition = {
+        StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" }
+      }
+    },
+  ]
+}

@@ -1,0 +1,32 @@
+# Use the AWS release bundle. From examples/quickstart, copy this file to
+# terraform.tfvars and replace the sample identifiers with your own.
+name                 = "fireside-batch"
+region               = "us-west-2"
+availability_zone    = "us-west-2a" # match the existing subnet
+fireworks_account_id = "acme"
+workload             = "batch"
+existing_network = {
+  subnet_id          = "subnet-0123456789abcdef0"
+  security_group_ids = ["sg-0123456789abcdef0"]
+}
+
+# Use a private hostname reachable from your SDK or firectl client. With no
+# Route 53 zone input, create the A record for the api_address output yourself.
+api_hostname      = "batch.ml.acme.internal"
+api_port          = 443
+api_allowed_cidrs = ["10.20.1.0/24"]
+# Optional at install. Enable a model before submitting jobs for it.
+# batch_deployments = {
+#   "accounts/fireworks/models/example-model" = "accounts/acme/deployments/example-deployment"
+# }
+
+# Optional: reuse an existing bucket and reserve a prefix for this runtime.
+# Otherwise Terraform creates a dedicated bucket with the "jobs" prefix.
+# existing_artifact_bucket = "acme-artifacts"
+# artifact_prefix          = "ml/batch"
+
+# Optional: an existing profile containing a preauthorized EC2 role.
+# existing_instance_profile_name = "acme-batch-profile"
+
+# Optional: the most requests one batch job keeps in flight (default 128).
+# batch_max_concurrency = 512

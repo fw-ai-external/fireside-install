@@ -1,0 +1,759 @@
+"AWSTemplateFormatVersion": "2010-09-09"
+"Conditions":
+  "HasHostedZone":
+    "Fn::Not":
+    - "Fn::Equals":
+      - "Ref": "HostedZoneId"
+      - ""
+  "HasTlsSecret":
+    "Fn::Not":
+    - "Fn::Equals":
+      - "Ref": "ApiTlsSecret"
+      - ""
+  "IsBatch":
+    "Fn::Equals":
+    - "Ref": "Workload"
+    - "batch"
+"Description": "Fireside runtime: one EC2 instance from a Fireside AMI, its work volume,
+  artifact bucket, logs and identity. Rendered by infra/aws/cloudformation; do not
+  edit by hand."
+"Metadata":
+  "AWS::CloudFormation::Interface":
+    "ParameterGroups":
+    - "Label":
+        "default": "Release"
+      "Parameters":
+      - "ImageId"
+      - "Workload"
+    - "Label":
+        "default": "Network"
+      "Parameters":
+      - "VpcId"
+      - "SubnetId"
+      - "AvailabilityZone"
+      - "AllowedCidr"
+    - "Label":
+        "default": "Fireworks"
+      "Parameters":
+      - "FireworksAccountId"
+      - "WifAudience"
+      - "FireworksServiceAccount"
+      - "CredentialRefreshMinutes"
+    - "Label":
+        "default": "API"
+      "Parameters":
+      - "ApiHostname"
+      - "HostedZoneId"
+      - "ApiTlsSecret"
+    - "Label":
+        "default": "Sizing"
+      "Parameters":
+      - "InstanceType"
+      - "WorkVolumeSizeGb"
+"Outputs":
+  "ApiAddress":
+    "Description": "The instance's private address; ApiHostname's A record points
+      here. It changes when the instance is replaced."
+    "Value":
+      "Fn::GetAtt":
+      - "Instance"
+      - "PrivateIp"
+  "ApiUrl":
+    "Description": "The Gateway API. With ApiTlsSecret, clients that trust your CA
+      connect as they are; otherwise they pin the runtime's certificate, whose pairing
+      link is in the runtime's log (LogGroup, stream fireside)."
+    "Value":
+      "Fn::Sub": "https://${ApiHostname}"
+  "ArtifactRoot":
+    "Description": "Where job records live."
+    "Value":
+      "Fn::Sub": "s3://${ArtifactBucket}/jobs"
+  "LogGroup":
+    "Description": "The runtime's and the jobs' output."
+    "Value":
+      "Ref": "LogGroup"
+  "RoleName":
+    "Description": "The instance's role. Attach read access to your dataset buckets
+      here."
+    "Value":
+      "Ref": "Role"
+  "WifIdentity":
+    "Description": "Send to Fireworks to create this host's workload identity federation
+      binding; the runtime starts once it is active. The issuer: aws iam get-outbound-web-identity-federation-info
+      --query IssuerIdentifier --output text, after enabling outbound identity federation
+      in the account once."
+    "Value":
+      "Fn::Sub": "subject=${Role.Arn} audience=${WifAudience}"
+"Parameters":
+  "AllowedCidr":
+    "AllowedPattern": "^(\\d{1,3}\\.){3}\\d{1,3}/\\d{1,2}$"
+    "ConstraintDescription": "an IPv4 CIDR range"
+    "Description": "Private range allowed to reach the API on port 443, for example
+      your VPN's. Add rules to the stack's security group for more."
+    "Type": "String"
+  "ApiHostname":
+    "AllowedPattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+    "ConstraintDescription": "a lowercase fully qualified DNS name, no trailing dot"
+    "Description": "Host name clients reach the API by, for example fireside.ml.acme.internal.
+      The runtime's TLS certificate is made for it."
+    "MaxLength": 253
+    "Type": "String"
+  "ApiTlsSecret":
+    "AllowedPattern": "^$|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\\d{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$"
+    "ConstraintDescription": "empty, or a Secrets Manager secret's full ARN, ending
+      in its 6-character suffix"
+    "Default": ""
+    "Description": "Optional: your own certificate for ApiHostname, for example from
+      your internal CA. The full ARN (with its 6-character suffix) of a Secrets Manager
+      secret in this region whose plain-text value is the certificate (PEM, leaf first,
+      then its chain) followed by its unencrypted private key; the instance reads
+      it before each start. Empty: the runtime makes its own certificate, which clients
+      pin."
+    "MaxLength": 256
+    "Type": "String"
+  "AvailabilityZone":
+    "Description": "SubnetId's availability zone, where the work volume is created."
+    "Type": "AWS::EC2::AvailabilityZone::Name"
+  "CredentialRefreshMinutes":
+    "AllowedValues":
+    - "1"
+    - "2"
+    - "3"
+    - "4"
+    - "5"
+    - "6"
+    - "7"
+    - "8"
+    - "9"
+    - "10"
+    - "11"
+    - "12"
+    - "13"
+    - "14"
+    - "15"
+    - "16"
+    - "17"
+    - "18"
+    - "19"
+    - "20"
+    "Default": 1
+    "Description": "How often the instance renews its short-lived Fireworks key. It
+      asks for 60-minute keys; a binding created with firectl grants 5-minute ones,
+      which the default 1 fits. If the binding grants less than two renewals, the
+      runtime refuses to start and its boot log names a value that fits."
+    "Type": "Number"
+  "FireworksAccountId":
+    "AllowedPattern": "^[a-z0-9][a-z0-9-]*$"
+    "ConstraintDescription": "the account id, not accounts/<id>"
+    "Description": "Your Fireworks account id."
+    "MaxLength": 63
+    "Type": "String"
+  "FireworksServiceAccount":
+    "AllowedPattern": "^[A-Za-z0-9._:/@-]{0,256}$"
+    "ConstraintDescription": "up to 256 letters, digits and ._:/@-"
+    "Default": ""
+    "Description": "Optional check: the Fireworks service account of the binding the
+      instance's token matches. Fireworks refuses the exchange if it names another
+      one; it never chooses between bindings. Empty: no check."
+    "Type": "String"
+  "HostedZoneId":
+    "Default": ""
+    "Description": "Optional: a Route 53 private hosted zone that contains ApiHostname;
+      the stack writes its A record. Empty: add the record yourself, pointing at the
+      ApiAddress output."
+    "Type": "String"
+  "ImageId":
+    "Description": "The release's Fireside AMI for this region (fireside-release.json,
+      vm_images.aws). It carries the runtime and job images. A new one replaces the
+      instance on the same work volume."
+    "Type": "AWS::EC2::Image::Id"
+  "InstanceType":
+    "Default": "m6i.xlarge"
+    "Description": "Needs UEFI boot and NitroTPM (for example m6i, m7i, c6i, r6i).
+      Jobs only drive Fireworks; no GPU."
+    "Type": "String"
+  "SubnetId":
+    "Description": "A private subnet with HTTPS egress to the AWS APIs and api.fireworks.ai.
+      The instance gets no public address."
+    "Type": "AWS::EC2::Subnet::Id"
+  "VpcId":
+    "Description": "The VPC of SubnetId."
+    "Type": "AWS::EC2::VPC::Id"
+  "WifAudience":
+    "AllowedPattern": "^[A-Za-z0-9._:/-]{1,256}$"
+    "ConstraintDescription": "1-256 letters, digits and ._:/-"
+    "Default": "https://api.fireworks.ai"
+    "Description": "Audience of the instance's identity token: the one in its workload
+      identity federation binding at Fireworks. No API key is stored: the instance
+      exchanges this token for a short-lived key. Send the WifIdentity output to Fireworks
+      for the binding."
+    "Type": "String"
+  "WorkVolumeSizeGb":
+    "Default": 100
+    "Description": "Temporal's database and each job's records."
+    "MinValue": 20
+    "Type": "Number"
+  "Workload":
+    "AllowedValues":
+    - "training"
+    - "batch"
+    "Default": "batch"
+    "Description": "batch, or training (training from an S3 artifact root is not supported
+      by the job service yet; infra/README.md)."
+    "Type": "String"
+"Resources":
+  "ArtifactBucket":
+    "DeletionPolicy": "Retain"
+    "Properties":
+      "BucketEncryption":
+        "ServerSideEncryptionConfiguration":
+        - "ServerSideEncryptionByDefault":
+            "SSEAlgorithm": "AES256"
+      "LifecycleConfiguration":
+        "Rules":
+        - "Id": "expire-noncurrent-versions"
+          "NoncurrentVersionExpiration":
+            "NoncurrentDays": 7
+          "Status": "Enabled"
+      "OwnershipControls":
+        "Rules":
+        - "ObjectOwnership": "BucketOwnerEnforced"
+      "PublicAccessBlockConfiguration":
+        "BlockPublicAcls": true
+        "BlockPublicPolicy": true
+        "IgnorePublicAcls": true
+        "RestrictPublicBuckets": true
+      "VersioningConfiguration":
+        "Status": "Enabled"
+    "Type": "AWS::S3::Bucket"
+    "UpdateReplacePolicy": "Retain"
+  "ArtifactBucketPolicy":
+    "Properties":
+      "Bucket":
+        "Ref": "ArtifactBucket"
+      "PolicyDocument":
+        "Statement":
+        - "Action": "s3:*"
+          "Condition":
+            "Bool":
+              "aws:SecureTransport": "false"
+          "Effect": "Deny"
+          "Principal": "*"
+          "Resource":
+          - "Fn::GetAtt":
+            - "ArtifactBucket"
+            - "Arn"
+          - "Fn::Sub": "${ArtifactBucket.Arn}/*"
+          "Sid": "DenyInsecureTransport"
+        "Version": "2012-10-17"
+    "Type": "AWS::S3::BucketPolicy"
+  "DnsRecord":
+    "Condition": "HasHostedZone"
+    "Properties":
+      "HostedZoneId":
+        "Ref": "HostedZoneId"
+      "Name":
+        "Ref": "ApiHostname"
+      "ResourceRecords":
+      - "Fn::GetAtt":
+        - "Instance"
+        - "PrivateIp"
+      "TTL": "60"
+      "Type": "A"
+    "Type": "AWS::Route53::RecordSet"
+  "Instance":
+    "DependsOn":
+    - "ArtifactBucketPolicy"
+    "Properties":
+      "LaunchTemplate":
+        "LaunchTemplateId":
+          "Ref": "LaunchTemplate"
+        "Version":
+          "Fn::GetAtt":
+          - "LaunchTemplate"
+          - "LatestVersionNumber"
+    "Type": "AWS::EC2::Instance"
+  "InstanceProfile":
+    "Properties":
+      "Roles":
+      - "Ref": "Role"
+    "Type": "AWS::IAM::InstanceProfile"
+  "LaunchTemplate":
+    "Properties":
+      "LaunchTemplateData":
+        "BlockDeviceMappings":
+        - "DeviceName": "/dev/xvda"
+          "Ebs":
+            "DeleteOnTermination": true
+            "Encrypted": true
+            "VolumeSize": 50
+            "VolumeType": "gp3"
+        "IamInstanceProfile":
+          "Arn":
+            "Fn::GetAtt":
+            - "InstanceProfile"
+            - "Arn"
+        "ImageId":
+          "Ref": "ImageId"
+        "InstanceType":
+          "Ref": "InstanceType"
+        "MetadataOptions":
+          "HttpEndpoint": "enabled"
+          "HttpPutResponseHopLimit": 2
+          "HttpTokens": "required"
+        "NetworkInterfaces":
+        - "AssociatePublicIpAddress": false
+          "DeviceIndex": 0
+          "Groups":
+          - "Ref": "SecurityGroup"
+          "SubnetId":
+            "Ref": "SubnetId"
+        "TagSpecifications":
+        - "ResourceType": "instance"
+          "Tags":
+          - "Key": "Name"
+            "Value":
+              "Ref": "AWS::StackName"
+          - "Key": "fireside-stack"
+            "Value":
+              "Ref": "AWS::StackName"
+        "UserData":
+          "Fn::Base64":
+            "Fn::If":
+            - "IsBatch"
+            - "Fn::If":
+              - "HasTlsSecret"
+              - "Fn::Sub":
+                - |
+                  #cloud-config
+                  "runcmd":
+                  - "/bin/bash /run/fireside-install-static.sh"
+                  - "systemctl enable --now docker"
+                  - "systemctl daemon-reload"
+                  - "systemctl enable fireside.service fireside-api-key.timer fireside-api-tls.timer
+                    fireside-log-archive@fireside.timer"
+                  - "systemctl start --no-block fireside.service fireside-api-key.timer fireside-api-tls.timer
+                    fireside-log-archive@fireside.timer"
+                  "write_files":
+                  - "content": "{\"log-driver\":\"awslogs\",\"log-opts\":{\"awslogs-group\":\"${LogGroup}\",\"awslogs-region\":\"${AWS::Region}\",\"max-buffer-size\":\"4m\",\"mode\":\"non-blocking\",\"tag\":\"{{.Name}}\"}}"
+                    "encoding": "text/plain"
+                    "path": "/etc/docker/daemon.json"
+                  - "content": |
+                      API_PORT=443
+                      API_TLS_DIR=/run/fireside/api-tls
+                      API_TLS_SECRET=${ApiTlsSecret}
+                      AWS_REGION=${AWS::Region}
+                      CONFIG_DIR=/etc/fireside
+                      CONTAINER_NAME=fireside
+                      CREDENTIAL_REFRESH_MINUTES=${CredentialRefreshMinutes}
+                      CREDENTIAL_TTL_SECONDS=3600
+                      DATA_DIR=/mnt/disks/fireside-work/temporal
+                      FIREWORKS_SERVICE_ACCOUNT=${FireworksServiceAccount}
+                      FIREWORKS_TOKEN_URL=https://api.fireworks.ai/inference/v1/oauth/token
+                      KEY_DIR=/run/fireside/key
+                      LOG_STATE_DIR=/mnt/disks/fireside-work/log-archive
+                      RUNNER_LOG_ROOT=s3://${ArtifactBucket}/jobs/_logs
+                      STATE_DIR=/run/fireside
+                      WIF_AUDIENCE=${WifAudience}
+                      WORK_DEVICE=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${WorkVolumeNoDash}
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                      WORK_MOUNT=/mnt/disks/fireside-work
+                      WORK_VOLUME_ID=${WorkVolume}
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/host.env"
+                  - "content": |
+                      API_ADDR=:8080
+                      API_TLS_CERT_FILE=/run/fireside/api-tls/cert.pem
+                      API_TLS_KEY_FILE=/run/fireside/api-tls/key.pem
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      KEY_DIR=/run/fireside/key
+                      MAX_CONCURRENT=2
+                      POLL_SECONDS=30
+                      SERVICE_ENV=/etc/fireside/service.env
+                      WORKLOAD=batch
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/runtime.env"
+                  - "content": |
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      FIREWORKS_ACCOUNT_ID=${FireworksAccountId}
+                      FIREWORKS_API_KEY_FILE=/run/fireworks/api-key
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/service.env"
+                  - "content": |
+                      [Unit]
+                      Description=Renew the short-lived Fireworks API key every ${CredentialRefreshMinutes} minutes
+
+                      [Timer]
+                      OnActiveSec=${CredentialRefreshMinutes}min
+                      OnUnitActiveSec=${CredentialRefreshMinutes}min
+
+                      [Install]
+                      WantedBy=timers.target
+                    "encoding": "text/plain"
+                    "path": "/etc/systemd/system/fireside-api-key.timer"
+                  - "content": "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"
+                    "encoding": "gz+b64"
+                    "path": "/run/fireside-install-static.sh"
+                - "WorkVolumeNoDash":
+                    "Fn::Join":
+                    - ""
+                    - "Fn::Split":
+                      - "-"
+                      - "Ref": "WorkVolume"
+              - "Fn::Sub":
+                - |
+                  #cloud-config
+                  "runcmd":
+                  - "/bin/bash /run/fireside-install-static.sh"
+                  - "systemctl enable --now docker"
+                  - "systemctl daemon-reload"
+                  - "systemctl enable fireside.service fireside-api-key.timer fireside-log-archive@fireside.timer"
+                  - "systemctl start --no-block fireside.service fireside-api-key.timer fireside-log-archive@fireside.timer"
+                  "write_files":
+                  - "content": "{\"log-driver\":\"awslogs\",\"log-opts\":{\"awslogs-group\":\"${LogGroup}\",\"awslogs-region\":\"${AWS::Region}\",\"max-buffer-size\":\"4m\",\"mode\":\"non-blocking\",\"tag\":\"{{.Name}}\"}}"
+                    "encoding": "text/plain"
+                    "path": "/etc/docker/daemon.json"
+                  - "content": |
+                      API_PORT=443
+                      AWS_REGION=${AWS::Region}
+                      CONFIG_DIR=/etc/fireside
+                      CONTAINER_NAME=fireside
+                      CREDENTIAL_REFRESH_MINUTES=${CredentialRefreshMinutes}
+                      CREDENTIAL_TTL_SECONDS=3600
+                      DATA_DIR=/mnt/disks/fireside-work/temporal
+                      FIREWORKS_SERVICE_ACCOUNT=${FireworksServiceAccount}
+                      FIREWORKS_TOKEN_URL=https://api.fireworks.ai/inference/v1/oauth/token
+                      KEY_DIR=/run/fireside/key
+                      LOG_STATE_DIR=/mnt/disks/fireside-work/log-archive
+                      RUNNER_LOG_ROOT=s3://${ArtifactBucket}/jobs/_logs
+                      STATE_DIR=/run/fireside
+                      WIF_AUDIENCE=${WifAudience}
+                      WORK_DEVICE=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${WorkVolumeNoDash}
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                      WORK_MOUNT=/mnt/disks/fireside-work
+                      WORK_VOLUME_ID=${WorkVolume}
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/host.env"
+                  - "content": |
+                      API_ADDR=:8080
+                      API_TLS=self
+                      API_TLS_NAMES=${ApiHostname}
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      KEY_DIR=/run/fireside/key
+                      MAX_CONCURRENT=2
+                      POLL_SECONDS=30
+                      SERVICE_ENV=/etc/fireside/service.env
+                      WORKLOAD=batch
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/runtime.env"
+                  - "content": |
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      FIREWORKS_ACCOUNT_ID=${FireworksAccountId}
+                      FIREWORKS_API_KEY_FILE=/run/fireworks/api-key
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/service.env"
+                  - "content": |
+                      [Unit]
+                      Description=Renew the short-lived Fireworks API key every ${CredentialRefreshMinutes} minutes
+
+                      [Timer]
+                      OnActiveSec=${CredentialRefreshMinutes}min
+                      OnUnitActiveSec=${CredentialRefreshMinutes}min
+
+                      [Install]
+                      WantedBy=timers.target
+                    "encoding": "text/plain"
+                    "path": "/etc/systemd/system/fireside-api-key.timer"
+                  - "content": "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"
+                    "encoding": "gz+b64"
+                    "path": "/run/fireside-install-static.sh"
+                - "WorkVolumeNoDash":
+                    "Fn::Join":
+                    - ""
+                    - "Fn::Split":
+                      - "-"
+                      - "Ref": "WorkVolume"
+            - "Fn::If":
+              - "HasTlsSecret"
+              - "Fn::Sub":
+                - |
+                  #cloud-config
+                  "runcmd":
+                  - "/bin/bash /run/fireside-install-static.sh"
+                  - "systemctl enable --now docker"
+                  - "systemctl daemon-reload"
+                  - "systemctl enable fireside.service fireside-api-key.timer fireside-api-tls.timer"
+                  - "systemctl start --no-block fireside.service fireside-api-key.timer fireside-api-tls.timer"
+                  "write_files":
+                  - "content": "{\"log-driver\":\"awslogs\",\"log-opts\":{\"awslogs-group\":\"${LogGroup}\",\"awslogs-region\":\"${AWS::Region}\",\"max-buffer-size\":\"4m\",\"mode\":\"non-blocking\",\"tag\":\"{{.Name}}\"}}"
+                    "encoding": "text/plain"
+                    "path": "/etc/docker/daemon.json"
+                  - "content": |
+                      API_PORT=443
+                      API_TLS_DIR=/run/fireside/api-tls
+                      API_TLS_SECRET=${ApiTlsSecret}
+                      AWS_REGION=${AWS::Region}
+                      CONFIG_DIR=/etc/fireside
+                      CONTAINER_NAME=fireside
+                      CREDENTIAL_REFRESH_MINUTES=${CredentialRefreshMinutes}
+                      CREDENTIAL_TTL_SECONDS=3600
+                      DATA_DIR=/mnt/disks/fireside-work/temporal
+                      FIREWORKS_SERVICE_ACCOUNT=${FireworksServiceAccount}
+                      FIREWORKS_TOKEN_URL=https://api.fireworks.ai/inference/v1/oauth/token
+                      KEY_DIR=/run/fireside/key
+                      STATE_DIR=/run/fireside
+                      WIF_AUDIENCE=${WifAudience}
+                      WORK_DEVICE=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${WorkVolumeNoDash}
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                      WORK_MOUNT=/mnt/disks/fireside-work
+                      WORK_VOLUME_ID=${WorkVolume}
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/host.env"
+                  - "content": |
+                      API_ADDR=:8080
+                      API_TLS_CERT_FILE=/run/fireside/api-tls/cert.pem
+                      API_TLS_KEY_FILE=/run/fireside/api-tls/key.pem
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      KEY_DIR=/run/fireside/key
+                      MAX_CONCURRENT=2
+                      POLL_SECONDS=30
+                      SERVICE_ENV=/etc/fireside/service.env
+                      WORKLOAD=training
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/runtime.env"
+                  - "content": |
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      FIREWORKS_ACCOUNT_ID=${FireworksAccountId}
+                      FIREWORKS_API_KEY_FILE=/run/fireworks/api-key
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/service.env"
+                  - "content": |
+                      [Unit]
+                      Description=Renew the short-lived Fireworks API key every ${CredentialRefreshMinutes} minutes
+
+                      [Timer]
+                      OnActiveSec=${CredentialRefreshMinutes}min
+                      OnUnitActiveSec=${CredentialRefreshMinutes}min
+
+                      [Install]
+                      WantedBy=timers.target
+                    "encoding": "text/plain"
+                    "path": "/etc/systemd/system/fireside-api-key.timer"
+                  - "content": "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"
+                    "encoding": "gz+b64"
+                    "path": "/run/fireside-install-static.sh"
+                - "WorkVolumeNoDash":
+                    "Fn::Join":
+                    - ""
+                    - "Fn::Split":
+                      - "-"
+                      - "Ref": "WorkVolume"
+              - "Fn::Sub":
+                - |
+                  #cloud-config
+                  "runcmd":
+                  - "/bin/bash /run/fireside-install-static.sh"
+                  - "systemctl enable --now docker"
+                  - "systemctl daemon-reload"
+                  - "systemctl enable fireside.service fireside-api-key.timer"
+                  - "systemctl start --no-block fireside.service fireside-api-key.timer"
+                  "write_files":
+                  - "content": "{\"log-driver\":\"awslogs\",\"log-opts\":{\"awslogs-group\":\"${LogGroup}\",\"awslogs-region\":\"${AWS::Region}\",\"max-buffer-size\":\"4m\",\"mode\":\"non-blocking\",\"tag\":\"{{.Name}}\"}}"
+                    "encoding": "text/plain"
+                    "path": "/etc/docker/daemon.json"
+                  - "content": |
+                      API_PORT=443
+                      AWS_REGION=${AWS::Region}
+                      CONFIG_DIR=/etc/fireside
+                      CONTAINER_NAME=fireside
+                      CREDENTIAL_REFRESH_MINUTES=${CredentialRefreshMinutes}
+                      CREDENTIAL_TTL_SECONDS=3600
+                      DATA_DIR=/mnt/disks/fireside-work/temporal
+                      FIREWORKS_SERVICE_ACCOUNT=${FireworksServiceAccount}
+                      FIREWORKS_TOKEN_URL=https://api.fireworks.ai/inference/v1/oauth/token
+                      KEY_DIR=/run/fireside/key
+                      STATE_DIR=/run/fireside
+                      WIF_AUDIENCE=${WifAudience}
+                      WORK_DEVICE=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${WorkVolumeNoDash}
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                      WORK_MOUNT=/mnt/disks/fireside-work
+                      WORK_VOLUME_ID=${WorkVolume}
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/host.env"
+                  - "content": |
+                      API_ADDR=:8080
+                      API_TLS=self
+                      API_TLS_NAMES=${ApiHostname}
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      KEY_DIR=/run/fireside/key
+                      MAX_CONCURRENT=2
+                      POLL_SECONDS=30
+                      SERVICE_ENV=/etc/fireside/service.env
+                      WORKLOAD=training
+                      WORK_DIR=/mnt/disks/fireside-work/work
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/runtime.env"
+                  - "content": |
+                      AWS_DEFAULT_REGION=${AWS::Region}
+                      AWS_REGION=${AWS::Region}
+                      CUSTOMER_HOSTED_ARTIFACT_ROOT=s3://${ArtifactBucket}/jobs
+                      FIREWORKS_ACCOUNT_ID=${FireworksAccountId}
+                      FIREWORKS_API_KEY_FILE=/run/fireworks/api-key
+                    "encoding": "text/plain"
+                    "path": "/etc/fireside/service.env"
+                  - "content": |
+                      [Unit]
+                      Description=Renew the short-lived Fireworks API key every ${CredentialRefreshMinutes} minutes
+
+                      [Timer]
+                      OnActiveSec=${CredentialRefreshMinutes}min
+                      OnUnitActiveSec=${CredentialRefreshMinutes}min
+
+                      [Install]
+                      WantedBy=timers.target
+                    "encoding": "text/plain"
+                    "path": "/etc/systemd/system/fireside-api-key.timer"
+                  - "content": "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"
+                    "encoding": "gz+b64"
+                    "path": "/run/fireside-install-static.sh"
+                - "WorkVolumeNoDash":
+                    "Fn::Join":
+                    - ""
+                    - "Fn::Split":
+                      - "-"
+                      - "Ref": "WorkVolume"
+    "Type": "AWS::EC2::LaunchTemplate"
+  "LogGroup":
+    "DeletionPolicy": "Retain"
+    "Properties":
+      "RetentionInDays": 30
+    "Type": "AWS::Logs::LogGroup"
+    "UpdateReplacePolicy": "Retain"
+  "Role":
+    "Properties":
+      "AssumeRolePolicyDocument":
+        "Statement":
+        - "Action": "sts:AssumeRole"
+          "Effect": "Allow"
+          "Principal":
+            "Service": "ec2.amazonaws.com"
+        "Version": "2012-10-17"
+      "Description": "Fireside runtime: its jobs, its Fireworks identity, its logs,
+        its work volume."
+      "Policies":
+      - "PolicyDocument":
+          "Statement":
+          - "Action": "s3:ListBucket"
+            "Effect": "Allow"
+            "Resource":
+              "Fn::GetAtt":
+              - "ArtifactBucket"
+              - "Arn"
+            "Sid": "ListArtifacts"
+          - "Action":
+            - "s3:GetObject"
+            - "s3:PutObject"
+            - "s3:DeleteObject"
+            "Effect": "Allow"
+            "Resource":
+              "Fn::Sub": "${ArtifactBucket.Arn}/jobs/*"
+            "Sid": "ReadWriteJobs"
+          - "Action": "sts:GetWebIdentityToken"
+            "Condition":
+              "ForAllValues:StringEquals":
+                "sts:IdentityTokenAudience":
+                - "Ref": "WifAudience"
+              "Null":
+                "sts:IdentityTokenAudience": "false"
+              "NumericLessThanEquals":
+                "sts:DurationSeconds": 300
+            "Effect": "Allow"
+            "Resource": "*"
+            "Sid": "FireworksWorkloadIdentityToken"
+          - "Fn::If":
+            - "HasTlsSecret"
+            - "Action": "secretsmanager:GetSecretValue"
+              "Effect": "Allow"
+              "Resource":
+                "Ref": "ApiTlsSecret"
+              "Sid": "ReadApiTls"
+            - "Ref": "AWS::NoValue"
+          - "Action":
+            - "logs:CreateLogStream"
+            - "logs:PutLogEvents"
+            "Effect": "Allow"
+            "Resource":
+              "Fn::Sub": "${LogGroup.Arn}:log-stream:*"
+            "Sid": "WriteLogs"
+          - "Action": "ec2:DescribeVolumes"
+            "Effect": "Allow"
+            "Resource": "*"
+            "Sid": "FindWorkVolume"
+          - "Action": "ec2:AttachVolume"
+            "Effect": "Allow"
+            "Resource":
+              "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/${WorkVolume}"
+            "Sid": "AttachWorkVolume"
+          - "Action": "ec2:AttachVolume"
+            "Condition":
+              "StringEquals":
+                "ec2:ResourceTag/fireside-stack":
+                  "Ref": "AWS::StackName"
+            "Effect": "Allow"
+            "Resource":
+              "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            "Sid": "AttachToThisStacksInstance"
+          "Version": "2012-10-17"
+        "PolicyName": "fireside-runtime"
+    "Type": "AWS::IAM::Role"
+  "SecurityGroup":
+    "Properties":
+      "GroupDescription": "Fireside runtime: the API from AllowedCidr; HTTPS out."
+      "SecurityGroupEgress":
+      - "CidrIp": "0.0.0.0/0"
+        "Description": "HTTPS: AWS APIs, Fireworks"
+        "FromPort": 443
+        "IpProtocol": "tcp"
+        "ToPort": 443
+      "SecurityGroupIngress":
+      - "CidrIp":
+          "Ref": "AllowedCidr"
+        "Description": "Fireside API (gRPC and REST over TLS)"
+        "FromPort": 443
+        "IpProtocol": "tcp"
+        "ToPort": 443
+      "VpcId":
+        "Ref": "VpcId"
+    "Type": "AWS::EC2::SecurityGroup"
+  "WorkVolume":
+    "DeletionPolicy": "Retain"
+    "Properties":
+      "AvailabilityZone":
+        "Ref": "AvailabilityZone"
+      "Encrypted": true
+      "Size":
+        "Ref": "WorkVolumeSizeGb"
+      "Tags":
+      - "Key": "Name"
+        "Value":
+          "Fn::Sub": "${AWS::StackName}-work"
+      "VolumeType": "gp3"
+    "Type": "AWS::EC2::Volume"
+    "UpdateReplacePolicy": "Retain"

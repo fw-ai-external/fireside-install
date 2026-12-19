@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "product": "aws",
+  "version": "0.1.5",
+  "commit": "d0b3b9c35cd915f05057a9aebcec6e1e0673c53d",
+  "images_commit": "bed47486e04f58ec5a2eac1706acfdbf3b93c1b9",
+  "images": {
+    "fireside-bij": {
+      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-bij@sha256:cba68c5f1d4fd9c41c93b9174c10d0ae894e2adc749de9b13a9d6afd490bbfe3",
+      "repository": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-bij",
+      "digest": "sha256:cba68c5f1d4fd9c41c93b9174c10d0ae894e2adc749de9b13a9d6afd490bbfe3",
+      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-bij@sha256:cba68c5f1d4fd9c41c93b9174c10d0ae894e2adc749de9b13a9d6afd490bbfe3",
+      "platforms": {
+        "linux/amd64": "sha256:545e3baf7155fd3c1b737953dd0fc0d89e2ea85c924bd53f23341f40e3d4af0b",
+        "linux/arm64": "sha256:49ecaecc65041b616c4a0af2895737a555b0332ece945fcf7a94ffb3af95f69b"
+      }
+    },
+    "fireside-runtime": {
+      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-runtime@sha256:ce6f6f672b1d4d62c565b5578f8be54c279fbc44b24c1e78056a100812011824",
+      "repository": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-runtime",
+      "digest": "sha256:ce6f6f672b1d4d62c565b5578f8be54c279fbc44b24c1e78056a100812011824",
+      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-runtime@sha256:ce6f6f672b1d4d62c565b5578f8be54c279fbc44b24c1e78056a100812011824",
+      "platforms": {
+        "linux/amd64": "sha256:4ac6b68b2ec519a0dcafe5001f79f4aaf7e5d5d3b07d4b531dcd9c8e30557d80",
+        "linux/arm64": "sha256:e827db97c44fc7f5363d48da85eab52908f3e56eefb23e11e572ad60ba2626c3"
+      }
+    },
+    "fireside-training": {
+      "ref": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-training@sha256:170c1010bddea0fba0a589f839dab68164d657ca704eea1425e0610af3e2b500",
+      "repository": "us-docker.pkg.dev/fw-fireside-images/fireside/fireside-training",
+      "digest": "sha256:170c1010bddea0fba0a589f839dab68164d657ca704eea1425e0610af3e2b500",
+      "staged": "us-docker.pkg.dev/fw-fireside-images/fireside-staging/fireside-training@sha256:170c1010bddea0fba0a589f839dab68164d657ca704eea1425e0610af3e2b500",
+      "platforms": {
+        "linux/amd64": "sha256:ba46c7a5d2686a55b3904919ffab6c1bbb932237089eedc10809149f84afaee0",
+        "linux/arm64": "sha256:b2caff5f7a64eb11dc1d51670274feb456113d68bfab4a16e99b0ff663b64c28"
+      }
+    }
+  },
+  "job_images": {
+    "batch": "fireside-bij",
+    "training": "fireside-training"
+  },
+  "bases": {},
+  "runtime": {
+    "temporal": "1.32.3",
+    "postgresql": "16.16"
+  },
+  "rollback": {
+    "supported": true,
+    "from": "0.1.4"
+  },
+  "vm_images": {
+    "aws": {
+      "us-east-1": "ami-0f63f52e2ec485131"
+    }
+  },
+  "files": {
+    "fireside-bij-linux-amd64.spdx.json": {
+      "kind": "sbom",
+      "sha256": "ac5c2ce09093ef4b981645962aba76af73659af22df4170a07c86983b387d502",
+      "size": 364216
+    },
+    "fireside-bij-linux-arm64.spdx.json": {
+      "kind": "sbom",
+      "sha256": "36c7d81edf611b0a44a501be7b79117696eea32eaf8ee67fb220be6b926d7bfb",
+      "size": 364217
+    },
+    "fireside-runtime-linux-amd64.spdx.json": {
+      "kind": "sbom",
+      "sha256": "911993a82c41f38d43775c2a5fff68f4ed848e5456f0f87b970d13a6fee72ec6",
+      "size": 887732
+    },
+    "fireside-runtime-linux-arm64.spdx.json": {
+      "kind": "sbom",
+      "sha256": "dc0bbab02177ada4f0f6946ce92317e6ce953aa499650787d61224229d0d6bd1",
+      "size": 887759
+    },
+    "fireside-vm-0.1.5-aws.spdx.json": {
+      "kind": "sbom",
+      "sha256": "ac8d16414d4d351984cf39edc0b4e5bed9d14c48a9f718f2e84bd2a30dde1552",
+      "size": 1062408
+    }
+  }
+}

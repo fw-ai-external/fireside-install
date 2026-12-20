@@ -341,9 +341,9 @@ variable "api_auth" {
 }
 
 variable "api_auth_role" {
-  description = "With api_auth = fireworks: admin accepts only the account's admins; member accepts any member."
+  description = "With api_auth = fireworks: member (default) accepts any member of the account; admin accepts only its admins."
   type        = string
-  default     = "admin"
+  default     = "member"
 
   validation {
     condition     = contains(["admin", "member"], var.api_auth_role)

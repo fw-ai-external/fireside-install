@@ -3,13 +3,13 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "/work/fs",
-  "documentNamespace": "http://trivy.dev/filesystem//work/fs-14140872-9741-477d-ac2b-ab28c6cb313e",
+  "documentNamespace": "http://trivy.dev/filesystem//work/fs-905bd772-2c2b-4a85-97fc-7aa09927e717",
   "creationInfo": {
     "creators": [
       "Organization: aquasecurity",
       "Tool: trivy-0.76.2"
     ],
-    "created": "2026-12-18T20:52:53Z"
+    "created": "2026-12-20T04:18:19Z"
   },
   "packages": [
     {
@@ -23,7 +23,7 @@
       "annotations": [
         {
           "annotator": "Tool: trivy-0.76.2",
-          "annotationDate": "2026-12-18T20:52:53Z",
+          "annotationDate": "2026-12-20T04:18:19Z",
           "annotationType": "OTHER",
           "comment": "SchemaVersion: 2"
         }

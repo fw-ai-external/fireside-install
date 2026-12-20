@@ -1,0 +1,407 @@
+#!/bin/bash
+# fireside-gcp: reach a Fireside runtime on GCP from this machine, through an IAP
+# tunnel. The GCP installer (install.sh next to this file) copies it to
+# ~/.fireside/bin/fireside-gcp and writes one connection per project to
+# ~/.fireside/gcp/connections/<project>/: the runtime's VM, its API port, and
+# its certificate (fireside-ca.pem), verified against the pin the runtime
+# logged.
+#
+#   fireside-gcp connect [project]   start the tunnel in the background (port 8080,
+#                                    or the next free one) and print the URL
+#   fireside-gcp status [project]    is the tunnel up, and does the API answer?
+#   fireside-gcp stop [project]      stop the tunnel
+#   fireside-gcp ui [project]        connect, copy a fresh `firectl token` to the
+#                                    clipboard and open the console
+#   fireside-gcp curl [project] <path> [curl args]
+#                                    curl the API with the saved certificate and
+#                                    your `firectl token`
+#   fireside-gcp list                the connections on this machine
+#
+# With one connection, the project can be left out. Every connection checks
+# that the certificate the tunnel serves is the one saved at install: anything
+# else gets no credentials. Tokens go from firectl straight to curl or the
+# clipboard; they are never printed, logged or stored: each command runs
+# `firectl token` afresh (firectl refreshes its own sign-in), so there is
+# nothing here to rotate. `fireside-gcp curl` refuses curl options that print
+# request headers (-v, --trace, ...). Requests go straight to the local tunnel,
+# never through HTTP(S)_PROXY. Needs gcloud and openssl; curl for status and
+# curl; firectl to sign in.
+#
+# Settings (environment):
+#   FIRESIDE_HOME             where connections are (default: the folder above
+#                             this script's bin/, else ~/.fireside)
+#   FIRESIDE_CONNECT_TIMEOUT  seconds connect waits for the tunnel (default 30)
+#   FIRESIDE_TLS_TIMEOUT      seconds a certificate check waits (default 10)
+set -euo pipefail
+
+die() { echo "fireside-gcp: $*" >&2; exit 1; }
+say() { echo "$*"; }
+
+if [ -n "${FIRESIDE_HOME:-}" ]; then
+  home="$FIRESIDE_HOME"
+elif [ -d "$(dirname "$0")/../gcp/connections" ] && [ "$(basename "$(dirname "$0")")" = bin ]; then
+  home="$(cd "$(dirname "$0")/.." && pwd)"
+else
+  home="$HOME/.fireside"
+fi
+conns="$home/gcp/connections"
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
+# projects: the connections saved on this machine, one per line.
+projects() {
+  local d
+  [ -d "$conns" ] || return 0
+  for d in "$conns"/*/; do
+    [ -f "$d/connection" ] && basename "$d"
+  done
+  return 0
+}
+
+# pick PROJECT: the connection to use; with none given, the only one there is.
+pick() {
+  local all n
+  if [ -n "${1:-}" ]; then
+    [ -f "$conns/$1/connection" ] || die "no connection for project $1 in $conns: run the GCP installer for it first"
+    project="$1"
+    return
+  fi
+  all="$(projects)"
+  n="$(printf '%s' "$all" | grep -c . || true)"
+  case "$n" in
+    0) die "no connections in $conns: the GCP installer (install.sh gcp) makes one" ;;
+    1) project="$all" ;;
+    *) die "connections for more than one project; name one: $(printf '%s' "$all" | paste -sd ' ' -)" ;;
+  esac
+}
+
+# load: the connection's settings, read as KEY=VALUE lines (never sourced).
+load() {
+  dir="$conns/$project"
+  instance="" zone="" api_port="" host="" account="" pin="" auth=""
+  local k v
+  while IFS='=' read -r k v; do
+    case "$k" in
+      instance) instance="$v" ;;
+      zone) zone="$v" ;;
+      api_port) api_port="$v" ;;
+      host) host="$v" ;;
+      account) account="$v" ;;
+      pin) pin="$v" ;;
+      auth) auth="$v" ;;
+    esac
+  done <"$dir/connection"
+  [ -n "$instance" ] && [ -n "$zone" ] && [[ "$api_port" =~ ^[0-9]+$ ]] && [[ "$pin" =~ ^[0-9a-f]{64}$ ]] ||
+    die "$dir/connection is incomplete: rerun the GCP installer for $project"
+  [ -n "$host" ] || host=localhost
+  ca="$dir/fireside-ca.pem"
+  [ -s "$ca" ] || die "$ca is missing: rerun the GCP installer for $project"
+  pidfile="$dir/tunnel.pid"
+  portfile="$dir/tunnel.port"
+  logfile="$dir/tunnel.log"
+}
+
+# port_open PORT: something accepts connections on 127.0.0.1:PORT.
+port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# fingerprint PORT [SECONDS]: the SHA-256 of the certificate served on PORT,
+# lowercase hex; nothing if no certificate comes within SECONDS (default
+# FIRESIDE_TLS_TIMEOUT): a listener that accepts TCP and then stalls the
+# handshake must not hang the caller.
+fingerprint() {
+  local limit="${2:-${FIRESIDE_TLS_TIMEOUT:-10}}" out pid watchdog
+  [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -gt 0 ] || limit=1
+  out="$(mktemp)"
+  openssl s_client -connect "127.0.0.1:$1" -servername "$host" </dev/null >"$out" 2>/dev/null &
+  pid=$!
+  ( sleep "$limit"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$pid" 2>/dev/null || true
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  openssl x509 -noout -fingerprint -sha256 <"$out" 2>/dev/null | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' || true
+  rm -f "$out"
+}
+
+# tunnel_pid: the running tunnel's pid, if the pid file names a live
+# start-iap-tunnel (not some other process that reused the pid).
+tunnel_pid() {
+  local pid
+  [ -f "$pidfile" ] || return 1
+  pid="$(cat "$pidfile")"
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  ps -p "$pid" -o command= 2>/dev/null | grep -q start-iap-tunnel || return 1
+  echo "$pid"
+}
+
+url() { echo "https://$host:$1"; }
+
+# healthy: the tunnel runs and serves the saved certificate.
+healthy() {
+  local port
+  tunnel_pid >/dev/null || return 1
+  port="$(cat "$portfile" 2>/dev/null)" || return 1
+  [ "$(fingerprint "$port")" = "$pin" ]
+}
+
+stop_tunnel() {
+  local pid
+  if pid="$(tunnel_pid)"; then
+    kill "$pid" 2>/dev/null || true
+    local n=0
+    while kill -0 "$pid" 2>/dev/null && [ $n -lt 20 ]; do sleep 0.25; n=$((n + 1)); done
+  fi
+  # The port file stays: the next connect reuses the port if it is free.
+  rm -f "$pidfile"
+}
+
+# free_port: 8080 (or the last port this connection used), else the next free one.
+free_port() {
+  local p
+  p="$(cat "$portfile" 2>/dev/null || echo 8080)"
+  [[ "$p" =~ ^[0-9]+$ ]] || p=8080
+  port_open "$p" || { echo "$p"; return; }
+  for p in $(seq 8080 8180); do
+    port_open "$p" || { echo "$p"; return; }
+  done
+  die "no free local port between 8080 and 8180"
+}
+
+hosts_hint() {
+  [ "$host" = localhost ] || say "  The certificate names $host, not localhost: once, add \"127.0.0.1 $host\" to /etc/hosts for a browser or firectl."
+}
+
+cmd_connect() {
+  pick "${1:-}"
+  load
+  if healthy; then
+    say "Already connected: $(url "$(cat "$portfile")") (tunnel pid $(tunnel_pid), $project)"
+    return 0
+  fi
+  stop_tunnel
+  command -v gcloud >/dev/null || die "needs gcloud: https://cloud.google.com/sdk/docs/install"
+  command -v openssl >/dev/null || die "needs openssl"
+  local port pid got="" n=0 start timeout="${FIRESIDE_CONNECT_TIMEOUT:-30}"
+  port="$(free_port)"
+  : >"$logfile"
+  nohup gcloud compute start-iap-tunnel "$instance" "$api_port" --local-host-port="localhost:$port" \
+    --zone "$zone" --project "$project" </dev/null >>"$logfile" 2>&1 &
+  pid=$!
+  echo "$pid" >"$pidfile"
+  echo "$port" >"$portfile"
+  while [ $n -lt "$timeout" ]; do
+    kill -0 "$pid" 2>/dev/null || break
+    if port_open "$port"; then
+      start=$SECONDS
+      got="$(fingerprint "$port" $((timeout - n)))"
+      [ -z "$got" ] || break
+      n=$((n + SECONDS - start))
+    fi
+    sleep 1
+    n=$((n + 1))
+  done
+  if [ -n "$got" ] && [ "$got" = "$pin" ]; then
+    say "Connected: $(url "$port") (IAP tunnel to $instance:$api_port in $project, pid $pid; log $logfile)"
+    hosts_hint
+    return 0
+  fi
+  stop_tunnel
+  if [ -n "$got" ]; then
+    die "the certificate on the tunnel ($got) is not the one saved at install ($pin): something other than the runtime answered. Stopped the tunnel; nothing was sent to it. If the runtime's certificate was replaced, rerun the GCP installer to verify and save the new one."
+  fi
+  echo "fireside-gcp: the IAP tunnel to $instance:$api_port did not come up within ${timeout}s. gcloud said:" >&2
+  sed 's/^/  /' "$logfile" >&2
+  echo "  The tunnel needs roles/iap.tunnelResourceAccessor and 35.235.240.0/20 in api_source_ranges; 4003 means the runtime isn't listening yet." >&2
+  exit 1
+}
+
+cmd_stop() {
+  # A named project's folder is enough: stopping works even when its
+  # connection file is broken or gone.
+  if [ -n "${1:-}" ] && [ -d "$conns/$1" ]; then project="$1"; else pick "${1:-}"; fi
+  # Not load: stopping works even when the connection file is broken.
+  pidfile="$conns/$project/tunnel.pid"
+  if tunnel_pid >/dev/null; then
+    stop_tunnel
+    say "Stopped the tunnel for $project."
+  else
+    rm -f "$pidfile"
+    say "No tunnel running for $project."
+  fi
+}
+
+# signed_in: firectl is installed and signed in. Its token goes straight into
+# curl's -H @file or the clipboard, never into an argument, the output or a
+# file: every use runs `firectl token` again, which firectl keeps fresh.
+signed_in() { command -v firectl >/dev/null && firectl token >/dev/null 2>&1; }
+
+cmd_status() {
+  pick "${1:-}"
+  load
+  local port got code
+  if ! tunnel_pid >/dev/null; then
+    say "$project: not connected (run: fireside-gcp connect${1:+ $1})"
+    return 1
+  fi
+  port="$(cat "$portfile")"
+  say "$project: tunnel running (pid $(tunnel_pid)), $(url "$port")"
+  got="$(fingerprint "$port")"
+  if [ -z "$got" ]; then
+    say "  TLS: no answer through the tunnel (is the runtime up?)"
+    return 1
+  elif [ "$got" != "$pin" ]; then
+    say "  TLS: the certificate ($got) is not the saved one ($pin): not sending credentials"
+    return 1
+  fi
+  say "  TLS: certificate matches the saved pin"
+  if [ "$auth" = fireworks ] && command -v curl >/dev/null && signed_in; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --cacert "$ca" --resolve "$host:$port:127.0.0.1" \
+      -H @<(printf 'Authorization: Bearer %s\n' "$(firectl token)") "$(url "$port")/v1/runtime" || true)"
+    case "$code" in
+      200) say "  API: GET /v1/runtime answered 200" ;;
+      *) say "  API: GET /v1/runtime answered ${code:-nothing}"; return 1 ;;
+    esac
+  elif [ "$auth" = fireworks ]; then
+    say "  API: not checked (sign in first: firectl signin --account-id ${account:-<account>})"
+  fi
+}
+
+# clipboard: the clipboard command for this machine, or nothing.
+clipboard() {
+  if command -v pbcopy >/dev/null; then
+    echo pbcopy
+  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then
+    echo wl-copy
+  elif command -v xclip >/dev/null; then
+    echo "xclip -selection clipboard"
+  fi
+}
+
+cmd_ui() {
+  pick "${1:-}"
+  cmd_connect "$project" >/dev/null
+  load
+  local port u copy opener
+  port="$(cat "$portfile")"
+  u="$(url "$port")"
+  say "Console: $u"
+  hosts_hint
+  if [ "$auth" != fireworks ]; then
+    say "This runtime's API takes only its own key (api_auth = \"key\"), so the console can't sign you in."
+  elif ! command -v firectl >/dev/null; then
+    say "Install firectl and sign in (firectl signin --account-id ${account:-<account>}), then run firectl token and paste its output into \"Sign in with Fireworks\"."
+  elif ! signed_in; then
+    say "Sign in first: firectl signin --account-id ${account:-<account>}; then run fireside-gcp ui again."
+  else
+    copy="$(clipboard)"
+    # shellcheck disable=SC2086 # xclip's arguments
+    if [ -n "$copy" ] && firectl token 2>/dev/null | $copy; then
+      local key=Ctrl-V
+      [ "$(uname -s)" != Darwin ] || key=Cmd-V
+      say "Copied a fresh firectl token to the clipboard: paste with $key into \"Sign in with Fireworks\"."
+    else
+      say "No clipboard command here (pbcopy, wl-copy or xclip): run firectl token and paste its output into \"Sign in with Fireworks\"."
+    fi
+  fi
+  if command -v open >/dev/null && [ "$(uname -s)" = Darwin ]; then
+    opener=open
+  elif command -v xdg-open >/dev/null; then
+    opener=xdg-open
+  elif command -v open >/dev/null; then
+    opener=open
+  fi
+  if [ -n "${opener:-}" ]; then
+    "$opener" "$u" >/dev/null 2>&1 </dev/null || say "Couldn't open a browser: open $u yourself."
+  else
+    say "Open $u in your browser."
+  fi
+  say "Your browser warns about the runtime's self-made certificate; it's the one verified against the runtime's pin ($ca)."
+}
+
+# leaks_headers ARG: a curl option that can print or save the request's
+# headers (the bearer token), or point curl at another server or proxy.
+# curl's short options that take a value: in a group such as -so/dev/null the
+# rest of the argument after one of them is its value, not more flags, and
+# when one ends the group the next argument is its value.
+curl_short_with_value="AbcCdDeEFHKmoPQrTtuUwxXyYz"
+
+# leaks_headers ARG: the option ARG would print request headers (the token),
+# run a curl config, or send the request somewhere other than the tunnel.
+# Every argument is checked on its own, values included: skipping what looks
+# like an option's value would let a refused flag through after a long option
+# that takes a value (--data -o -v: curl reads -o as --data's value and runs
+# -v). A value that looks like a refused flag is refused too; that only costs
+# a false refusal.
+leaks_headers() {
+  case "$1" in
+    -v | --verbose | --trace | --trace-ascii | --trace-config | --libcurl | -K | --config | \
+      -x | --proxy | --preproxy | --socks* | --connect-to | --resolve | -w | --write-out | \
+      --trace=* | --trace-ascii=* | --trace-config=* | --libcurl=* | --config=* | --proxy=* | \
+      --preproxy=* | --connect-to=* | --resolve=* | --write-out=*) return 0 ;;
+    --*) return 1 ;;
+    -?*)
+      local i c
+      for ((i = 1; i < ${#1}; i++)); do
+        c="${1:i:1}"
+        case "$c" in v | K | x | w) return 0 ;; esac
+        # The rest of the group is this option's value (-o/dev/null).
+        [[ "$curl_short_with_value" != *"$c"* ]] || return 1
+      done
+      return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+cmd_curl() {
+  local p="" a
+  if [ $# -gt 0 ] && [ "${1:0:1}" != / ]; then p="$1"; shift; fi
+  [ $# -gt 0 ] && [ "${1:0:1}" = / ] || die "usage: fireside-gcp curl [project] /path [curl args], such as fireside-gcp curl /v1/runtime"
+  local path="$1"
+  shift
+  for a in "$@"; do
+    ! leaks_headers "$a" ||
+      die "curl option $a is not allowed here: it can print the sign-in token or send the request elsewhere. Use -i to see the response's headers."
+  done
+  pick "$p"
+  cmd_connect "$project" >/dev/null
+  load
+  local port
+  port="$(cat "$portfile")"
+  command -v curl >/dev/null || die "needs curl"
+  if [ "$auth" != fireworks ]; then
+    die "this runtime's API takes only its own key (api_auth = \"key\"): nothing on this machine can call it"
+  fi
+  command -v firectl >/dev/null || die "needs firectl, signed in: firectl signin --account-id ${account:-<account>}"
+  signed_in || die "sign in first: firectl signin --account-id ${account:-<account>}"
+  # -sS: no progress meter, but errors still show; the caller's args come after
+  # and can override (-o, -i, ...), except the ones leaks_headers refuses.
+  # --noproxy '*': the tunnel is on this machine, never behind a proxy.
+  curl -sS --noproxy '*' --cacert "$ca" --resolve "$host:$port:127.0.0.1" \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(firectl token)") "$@" "$(url "$port")$path"
+}
+
+cmd_list() {
+  local p
+  for p in $(projects); do
+    project="$p"
+    # load dies on a broken connection: check it in a subshell and go on.
+    if ! (load) 2>/dev/null; then
+      say "$p  broken (rerun the GCP installer for it)"
+      continue
+    fi
+    load
+    if healthy; then say "$p  connected  $(url "$(cat "$portfile")")"; else say "$p  not connected"; fi
+  done
+}
+
+case "${1:-}" in
+  connect) shift; cmd_connect "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  ui) shift; cmd_ui "$@" ;;
+  curl) shift; cmd_curl "$@" ;;
+  list) shift; cmd_list ;;
+  "" | -h | --help | help) usage ;;
+  *) die "unknown command: $1 (fireside-gcp help lists them)" ;;
+esac

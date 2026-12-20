@@ -21,6 +21,7 @@ install -d -m 0755 "$KEY_DIR"
 install -d -m 0700 "$STATE_DIR/exchange"
 work="$(mktemp -d "$STATE_DIR/exchange/XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP # a stop runs EXIT too
 export TMPDIR="$work"
 
 # Tokens and keys go through files only: never argv, the environment or a log.
@@ -31,8 +32,8 @@ fi
 tr -d '\r\n' <"$work/subject" >"$work/subject.clean"
 [ -s "$work/subject.clean" ] || { echo "the host's identity token is empty" >&2; exit 1; }
 
-# Shared by the exchange and the check request.
-net=(-sS --http1.1 --retry 5 --max-time 60)
+# Shared by the exchange and the check request; -q: no ~/.curlrc.
+net=(-q -sS --http1.1 --retry 5 --max-time 60)
 args=("${net[@]}" -o "$work/response" -w '%{http_code}'
   --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange"
   --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt"
@@ -81,7 +82,8 @@ expires_at="$(tr -d ' \r\n' <"$work/response" | grep -o '"expires_at":[0-9]*' | 
 expires_in="$(tr -d ' \r\n' <"$work/response" | grep -o '"expires_in":[0-9]*' | cut -d: -f2 || true)"
 if [ -z "$expires_in" ] && [ -n "$expires_at" ]; then expires_in=$((expires_at - $(date +%s))); fi
 
-when="$(date -u -d "@$expires_at" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "${expires_at:-an unknown time}")"
+when="$(date -u -d "@$expires_at" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null ||
+  date -u -r "$expires_at" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "${expires_at:-an unknown time}")"
 
 # The new key must work before it replaces the old one: one request with it.
 # The header is read from a file, so the key stays out of argv.

@@ -246,15 +246,15 @@ variable "api_tls_secret" {
 }
 
 variable "api_auth" {
-  description = "key: the API accepts the runtime's own Fireworks key. fireworks: people who ran `firectl signin` for fireworks_account_id (admins, or members with api_auth_role = member). Needs api_port."
+  description = "key: the API accepts the runtime's own Fireworks key. fireworks: people who ran `firectl signin` for fireworks_account_id (any member, or only admins with api_auth_role = admin). Needs api_port."
   type        = string
   default     = "key"
 }
 
 variable "api_auth_role" {
-  description = "With api_auth = fireworks: admin (default) or member."
+  description = "With api_auth = fireworks: member (default) or admin."
   type        = string
-  default     = "admin"
+  default     = "member"
 }
 
 variable "allow_hugging_face" {

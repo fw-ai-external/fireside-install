@@ -189,9 +189,12 @@ locals {
       API_TLS_KEY_FILE  = "${local.api_tls_dir}/key.pem"
     } : {},
     # Who may call the API. key (default): only the account's own key, as
-    # the runtime holds it. fireworks: any key Fireworks says belongs to the
-    # account and an admin of it (or any member), e.g. from `firectl signin`.
-    var.api_auth == "fireworks" ? { API_AUTH = "fireworks", API_AUTH_ROLE = var.api_auth_role } : {},
+    # the runtime holds it. fireworks: any credential Fireworks says belongs
+    # to a member of the account (or, with api_auth_role = admin, an admin),
+    # e.g. from `firectl signin`. Fireworks accepts those sign-in tokens on
+    # the account check, so the console offers "Sign in with Fireworks" too
+    # (API_AUTH_ID_TOKENS; serve refuses it without API_AUTH=fireworks).
+    var.api_auth == "fireworks" ? { API_AUTH = "fireworks", API_AUTH_ROLE = var.api_auth_role, API_AUTH_ID_TOKENS = "true" } : {},
     # Where else a dataset's external_url may name files.
     (var.api_port != null || var.api_local_only) && length(var.dataset_locations) > 0 ? {
       DATASET_LOCATIONS = join(",", var.dataset_locations)

@@ -80,8 +80,13 @@ output "api_url" {
 }
 
 output "api_auth" {
-  description = "Which callers the API accepts: key (the runtime's own key) or fireworks (signed-in account admins, or members with api_auth_role = member)."
+  description = "Which callers the API accepts: key (the runtime's own key) or fireworks (signed-in account members, or only admins with api_auth_role = admin)."
   value       = var.api_auth
+}
+
+output "api_auth_role" {
+  description = "With api_auth = fireworks, which signed-in members of the account the API lets in: member (any) or admin (admins only). Null with api_auth = key."
+  value       = var.api_auth == "fireworks" ? var.api_auth_role : null
 }
 
 output "api_hostname" {

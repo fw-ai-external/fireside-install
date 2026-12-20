@@ -13,7 +13,7 @@
 #     [--api-source-range <cidr>]... [--no-api] \
 #     [--api-auth fireworks|key] [--api-auth-role admin|member] \
 #     [--release-images oidc|vm_image] \
-#     [--replace] [--yes] [--no-bind] [--wait-minutes 10] [--plan]
+#     [--replace] [--yes] [--no-bind] [--wait-minutes 10] [--plan] [--no-connect]
 #
 # Rerunning it upgrades in place (same state bucket). It starts from your
 # terraform.tfvars (or the copy saved with the state) and keeps every setting
@@ -33,12 +33,24 @@
 # API, on a new install: on, reachable from IAP (35.235.240.0/20) so you can
 # tunnel in from your machine; add --api-source-range for a VPN or peered
 # range. --api-auth fireworks (the default): people who ran `firectl signin`
-# for the account, admins or, with --api-auth-role member, any member.
+# for the account: any member (--api-auth-role member, the default) or, with
+# --api-auth-role admin, its admins only. An install from before member
+# became the default that saved no role keeps admins only.
 # --api-auth key: only the runtime's own key, which never leaves the VM.
 # The installer verifies the API's certificate against the pin the runtime
 # logs, checks that it names the API's host, and saves it as fireside-ca.pem
 # for curl and firectl. The runtime keeps its certificate when the API's name
 # changes; after a rename the script stops and says how to replace it.
+#
+# Then it leaves this machine connected: it installs the fireside-gcp command in
+# ~/.fireside/bin (FIRESIDE_HOME/bin), saves the connection (VM, port and the
+# verified certificate) in ~/.fireside/gcp/connections/<project>, and starts
+# `fireside-gcp connect`, an IAP tunnel in the background to
+# https://localhost:8080 (or the next free port). `fireside-gcp ui` opens the
+# console, `fireside-gcp connect` reconnects after a reboot, `fireside-gcp help` lists
+# the rest. --no-connect saves the connection without starting the tunnel.
+# The runtime's own certificate names localhost, so nothing goes in
+# /etc/hosts; one from api_tls_secret that doesn't is used by its host name.
 #
 # --release-images: how the VM gets the release's images. oidc, the default
 # on a new install: Container-Optimized OS pulls them with the account's
@@ -71,7 +83,7 @@ die() { echo "install.sh: $*" >&2; exit 1; }
 
 project="" account="" region="" zone="" machine_type="" fw_sa="" action="apply"
 api="" api_port="" api_hostname="" wait_minutes=10
-api_auth="" api_auth_role="" release_images="" replace=0 yes=0 bind=1
+api_auth="" api_auth_role="" release_images="" replace=0 yes=0 bind=1 connect=1
 buckets=() submitters=() api_ranges=()
 video_prefix="" video_off=0
 while [ $# -gt 0 ]; do
@@ -96,6 +108,7 @@ while [ $# -gt 0 ]; do
     --replace) replace=1; shift ;;
     --yes) yes=1; shift ;;
     --no-bind) bind=0; shift ;;
+    --no-connect) connect=0; shift ;;
     --wait-minutes) wait_minutes="$2"; shift 2 ;;
     --plan) action="plan"; shift ;;
     -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
@@ -461,8 +474,19 @@ else
   if [ -n "$api_auth" ] || [ "$turning_on" = 1 ]; then
     want api_auth "\"${api_auth:-fireworks}\"" "$(flag "$api_auth")"
   fi
+  # The role is always written down with Fireworks sign-in, so a rerun can
+  # tell an install from one written before member became the default, when
+  # a role left out meant admin: such an install keeps its admins only.
+  # TF_VAR_api_auth_role, which terraform.tfvars would override from now on,
+  # picks the default when set.
+  installed_auth="$(setting api_auth "$base" | unquote || true)"
+  case "${TF_VAR_api_auth_role:-}" in "" | admin | member) ;; *) die "TF_VAR_api_auth_role is admin or member, not $TF_VAR_api_auth_role" ;; esac
   if [ -n "$api_auth_role" ] || { [ "$turning_on" = 1 ] && [ "${api_auth:-fireworks}" = fireworks ]; }; then
-    want api_auth_role "\"${api_auth_role:-admin}\"" "$(flag "$api_auth_role")"
+    want api_auth_role "\"${api_auth_role:-${TF_VAR_api_auth_role:-member}}\"" "$(flag "$api_auth_role")"
+  elif [ "$installed_auth" = fireworks ] && [ "${api_auth:-fireworks}" = fireworks ]; then
+    want api_auth_role "\"${TF_VAR_api_auth_role:-admin}\"" 0
+  elif [ "$api_auth" = fireworks ]; then
+    want api_auth_role "\"${TF_VAR_api_auth_role:-member}\"" 0
   fi
 fi
 
@@ -495,7 +519,7 @@ region="$(get region)" zone="$(get zone)"
 account="$(get fireworks_account_id)"
 if [ "$api" = 1 ]; then
   api_auth="$(get api_auth || echo key)"
-  api_auth_role="$(get api_auth_role || echo admin)"
+  api_auth_role="$(get api_auth_role || echo member)"
 fi
 
 export PROJECT_ID="$project"
@@ -557,6 +581,22 @@ if [ "$api" = 1 ]; then
   else
     api_hostname="$(output api_hostname)"
     api_port="${api_url##*:}"
+  fi
+fi
+# No API, so nothing to connect to: stop and forget a connection an earlier
+# run (with the API on) saved for this project, whether or not the runtime
+# comes up below. Other projects' stay. A tunnel that won't stop keeps its
+# connection, so fireside-gcp can still stop it.
+if [ "$api" = 0 ]; then
+  old_conn="${FIRESIDE_HOME:-$HOME/.fireside}/gcp/connections/$project"
+  if [ -d "$old_conn" ]; then
+    if stop_out="$(FIRESIDE_HOME="${FIRESIDE_HOME:-$HOME/.fireside}" bash ./fireside-gcp stop "$project" 2>&1)"; then
+      rm -rf "$old_conn"
+      echo "The API is off: removed this machine's connection to it ($old_conn)."
+    else
+      echo "The API is off, but stopping this machine's tunnel to it failed, so its connection stays ($old_conn):"
+      printf '  %s\n' "$stop_out"
+    fi
   fi
 fi
 instance="$(output boot_log_command | sed -n 's/.*get-serial-port-output \([^ ]*\) .*/\1/p')"
@@ -667,14 +707,18 @@ pairing_pin() { runtime_log | grep -o 'fireside://connect[^[:space:]]*' | head -
 # The API, through an IAP tunnel to a free local port. Ready = it completes a
 # TLS handshake, which only the running runtime does.
 lport=$((20000 + RANDOM % 20000))
+tunnel_accepts() { (exec 3<>"/dev/tcp/127.0.0.1/$lport") 2>/dev/null; }
 open_tunnel() {
   gcloud compute start-iap-tunnel "$instance" "$api_port" --local-host-port="localhost:$lport" \
     --zone "$zone" --project "$project" >"$scratch/tunnel.log" 2>&1 &
   tunnel_pid=$!
+  # Up = the local port accepts a connection while gcloud still runs. Not
+  # gcloud's "Listening on port" line: gcloud prints it only to a terminal,
+  # and its output here goes to a file.
   local n=0
   while [ $n -lt 30 ]; do
-    if grep -q "Listening on port" "$scratch/tunnel.log"; then return 0; fi
     kill -0 "$tunnel_pid" 2>/dev/null || break
+    if tunnel_accepts && kill -0 "$tunnel_pid" 2>/dev/null; then return 0; fi
     sleep 1
     n=$((n + 1))
   done
@@ -816,40 +860,129 @@ if ! names_host "$scratch/cert.pem" "$api_hostname"; then
 Then rerun this script (nothing changes) to verify and save the new certificate. Clients that pinned the old one must pair again."
 fi
 [ "$verified" = 0 ] || cp "$scratch/cert.pem" "$ca"
-cat <<EOF
+# Through the tunnel, clients use localhost: the runtime's own certificate
+# names it (and 127.0.0.1, ::1), so nothing goes in /etc/hosts. A certificate
+# from api_tls_secret may not: then the API's host name, pointed at 127.0.0.1.
+host=localhost
+names_host "$scratch/cert.pem" localhost || host="$api_hostname"
+who="a member"
+[ "$api_auth_role" != admin ] || who="an admin"
 
-Use the API from this machine:
-  1. Once, add this line to /etc/hosts (firectl can't set the TLS server name):
-       127.0.0.1 $api_hostname
-  2. In another terminal, keep a tunnel open:
-       gcloud compute start-iap-tunnel $instance $api_port --local-host-port=localhost:$api_port --zone $zone --project $project
-EOF
 if [ "$verified" = 0 ]; then
+  # No pin to check against (the runtime's log couldn't be read): nothing is
+  # saved, and the certificate is checked by hand.
+  echo
+  echo "Use the API from this machine:"
+  [ "$host" = localhost ] || cat <<EOF
+  0. Once, add this line to /etc/hosts (its certificate names $host, not localhost):
+       127.0.0.1 $host
+EOF
   cat <<EOF
-  3. Verify the API's certificate before sending it a credential. Its pin is
+  1. In another terminal, keep a tunnel open:
+       gcloud compute start-iap-tunnel $instance $api_port --local-host-port=localhost:8080 --zone $zone --project $project
+  2. Verify the API's certificate before sending it a credential. Its pin is
      in the runtime's log (pin=sha256%3A<hex>, in the fireside://connect link):
        terraform output -raw logs_command   # run that, and find fireside://connect
      Then fetch the certificate through the tunnel, check that its SHA-256 is
      that pin, and save it:
-       openssl s_client -connect 127.0.0.1:$api_port -servername $api_hostname </dev/null | openssl x509 >fireside-ca.pem
+       openssl s_client -connect 127.0.0.1:8080 -servername $host </dev/null | openssl x509 >fireside-ca.pem
        openssl x509 -in fireside-ca.pem -noout -fingerprint -sha256
-     Only if they match, use fireside-ca.pem as below.
 EOF
-else
-  echo "  3. The API's certificate matched the pin in the runtime's log: saved as $ca."
-fi
-if [ "$api_auth" = fireworks ]; then
-  cat <<EOF
-  4. Sign in (as an $api_auth_role of "$account") and call it, trusting only that certificate:
-       firectl signin --account-id $account
-       SSL_CERT_FILE=$ca firectl --server $api_hostname:$api_port --account-id $account list datasets
-       curl --cacert $ca -H "Authorization: Bearer \$(firectl token)" $api_url/v1/runtime
-     (SSL_CERT_FILE works on Linux; on macOS add the certificate to your keychain instead.)
+  if [ "$api_auth" = fireworks ]; then
+    cat <<EOF
+     Only if they match, use fireside-ca.pem:
+       curl --cacert fireside-ca.pem -H "Authorization: Bearer \$(firectl token)" https://$host:8080/v1/runtime
 EOF
-else
-  cat <<EOF
-  4. api_auth is key: the API accepts only the runtime's own Fireworks key,
+  else
+    cat <<EOF
+     api_auth is key: the API accepts only the runtime's own Fireworks key,
      which never leaves the VM, so nothing on this machine can call it. To
      sign in with firectl instead, rerun with --api-auth fireworks --replace.
 EOF
+  fi
+  cat <<EOF
+     Rerun this script once the runtime's log can be read: it then verifies the
+     certificate and connects this machine for you (the fireside-gcp command).
+EOF
+  exit 0
 fi
+
+# The connection: what the fireside-gcp command needs to reach this runtime
+# again, with the certificate verified above. Yours alone (0700).
+fhome="${FIRESIDE_HOME:-$HOME/.fireside}"
+conn="$fhome/gcp/connections/$project"
+helper="$fhome/bin/fireside-gcp"
+(umask 077 && mkdir -p "$conn" "$fhome/bin")
+cat >"$conn/connection.tmp" <<EOF
+project=$project
+zone=$zone
+instance=$instance
+api_port=$api_port
+host=$host
+account=$account
+auth=$api_auth
+pin=$pin
+EOF
+mv "$conn/connection.tmp" "$conn/connection"
+cp "$ca" "$conn/fireside-ca.pem.tmp" && mv "$conn/fireside-ca.pem.tmp" "$conn/fireside-ca.pem"
+cp fireside-gcp "$helper.tmp" && chmod 755 "$helper.tmp" && mv "$helper.tmp" "$helper"
+ca="$conn/fireside-ca.pem"
+fs() { FIRESIDE_HOME="$fhome" "$helper" "$@"; }
+# The export line for the bin folder: $HOME/... when it is under it.
+bin_dir="$fhome/bin"
+case "$bin_dir" in "$HOME"/*) bin_shown="\$HOME/${bin_dir#"$HOME"/}" ;; *) bin_shown="$bin_dir" ;; esac
+path_hint=""
+case ":$PATH:" in
+  *":$bin_dir:"*) ;;
+  *) path_hint="Add $bin_dir to your PATH for the fireside-gcp command:
+  export PATH=\"$bin_shown:\$PATH\"" ;;
+esac
+if [ -n "${FIRESIDE_HOME:-}" ]; then
+  path_hint="${path_hint:+$path_hint
+}Keep FIRESIDE_HOME=$fhome set when you run it."
+fi
+
+echo
+if [ "$api_auth" != fireworks ]; then
+  cat <<EOF
+api_auth is key: the API accepts only the runtime's own Fireworks key, which
+never leaves the VM, so nothing on this machine can call it, and no tunnel was
+started. To sign in with firectl instead, rerun with --api-auth fireworks --replace.
+The connection is saved ($conn): fireside-gcp connect opens the tunnel.
+EOF
+  [ -z "$path_hint" ] || printf '%s\n' "$path_hint"
+  exit 0
+fi
+
+connected=0
+if [ "$connect" = 0 ]; then
+  echo "Saved the connection without connecting (--no-connect)."
+elif fs connect "$project" >/dev/null; then
+  connected=1
+else
+  echo "Couldn't start the tunnel (above); the install itself is done."
+fi
+if [ "$connected" = 1 ]; then
+  url="https://$host:$(cat "$conn/tunnel.port")"
+  echo "Connected: $url"
+else
+  # No tunnel yet, so no port: connect picks 8080 or the next free one.
+  url="https://$host:<port>"
+  echo "Connect with: fireside-gcp connect   (it picks a free local port, 8080 or the next, and prints the URL)"
+fi
+[ "$host" = localhost ] || echo "Once, add \"127.0.0.1 $host\" to /etc/hosts: the certificate names $host, not localhost."
+cat <<EOF
+  Open the console:  fireside-gcp ui   (copies a fresh firectl token to paste into "Sign in with Fireworks")
+  Call the API:      fireside-gcp curl /v1/runtime
+  After a reboot:    fireside-gcp connect   (also: fireside-gcp status, fireside-gcp stop)
+EOF
+[ -z "$path_hint" ] || printf '%s\n' "$path_hint"
+cat <<EOF
+Sign in as $who of "$account" first: firectl signin --account-id $account
+firectl: firectl --server $url --account-id $account list datasets
+  (needs a firectl whose --server takes https://, and the certificate trusted:
+  on Linux SSL_CERT_FILE=$ca; on macOS the keychain line below)
+Optional: browsers warn about the runtime's self-made certificate, saved as
+$ca after it matched the runtime's pin. To trust it on macOS:
+  security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db $ca
+EOF

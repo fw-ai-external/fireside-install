@@ -117,10 +117,13 @@ else
 fi
 
 # 2. The OIDC token for this account, for AWS STS. A refusal is final: curl
-# retries only timeouts, 408, 429 and 5xx, never a 403.
+# retries only timeouts, 408, 429 and 5xx, never a 403. The request carries
+# the key, so curl reads no curl config for it (-q, its first argument), as
+# for infra/local/registry-login.sh's: on a laptop that would be yours
+# (.curlrc in $CURL_HOME, $XDG_CONFIG_HOME or your home folder).
 mint_url="$api/v1/accounts/$FIREWORKS_ACCOUNT_ID:generateWorkloadIdentityToken"
 printf 'Authorization: Bearer %s' "$(cat "$work/key")" >"$work/auth"
-status="$(curl "${fireworks[@]}" -o "$work/mint" -w '%{http_code}' -H "@$work/auth" \
+status="$(curl -q "${fireworks[@]}" -o "$work/mint" -w '%{http_code}' -H "@$work/auth" \
   -H 'Content-Type: application/json' \
   --data '{"purpose":"WORKLOAD_IDENTITY_TOKEN_PURPOSE_FIRESIDE_INSTALL_AWS"}' \
   "$mint_url")" || status="${status:-000}"
@@ -130,7 +133,11 @@ if [ "$status" != 200 ]; then
   if [ "$status" = 403 ]; then
     echo "this account ($FIREWORKS_ACCOUNT_ID) is not entitled to Fireside; contact Fireworks. POST $mint_url returned HTTP 403${message:+ ($message)}." >&2
   else
-    echo "getting a Fireside registry token for account $FIREWORKS_ACCOUNT_ID failed: POST $mint_url returned HTTP $status${message:+ ($message)}." >&2
+    curlrc=''
+    if [ "$status" = 000 ] && [ -n "${FIREWORKS_API_KEY_FILE:-}" ]; then
+      curlrc=" Your .curlrc is not read: give a proxy in https_proxy and a CA bundle in CURL_CA_BUNDLE or SSL_CERT_FILE."
+    fi
+    echo "getting a Fireside registry token for account $FIREWORKS_ACCOUNT_ID failed: POST $mint_url returned HTTP $status${message:+ ($message)}.$curlrc" >&2
   fi
   exit 1
 fi

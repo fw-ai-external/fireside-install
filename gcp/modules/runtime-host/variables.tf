@@ -166,7 +166,7 @@ variable "wif_audience" {
 }
 
 variable "fireworks_service_account" {
-  description = "Optional check: the Fireworks service account of the binding the instance's token matches. Fireworks refuses the exchange if it names another one; it never chooses between bindings. Null: no check."
+  description = "The Fireworks service account of the binding, in full (accounts/<account>/users/<id>). The host names it with each key exchange: Fireworks finds a binding created with firectl only that way, and refuses one that names another service account (it never chooses between bindings). Null: none, only for a binding Fireworks configured."
   type        = string
   default     = null
 }

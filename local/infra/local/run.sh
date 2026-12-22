@@ -1486,10 +1486,11 @@ find "$@" -xdev -ignore_readdir_race ! \( -user "${owner%%:*}" -group "${owner#*
 # that stopped has begun it, and install.sh local refuses to go back to a
 # release from before JOB_USER, as it does after.
 own_for_jobs() {
-  local mounts=(-v "$STAGE:/stage" -v "$WORK_DIR:/work") keys=(/stage/api-key) dirs=(/work) root=''
+  local mounts=(-v "$STAGE:/stage" -v "$WORK_DIR:/work") keys=(/stage/api-key) staged=("$STAGE/api-key") dirs=(/work) root=''
   if [ "$RUN_WORKLOAD" = both ]; then
     mounts+=(-v "$BATCH_WORK_DIR:/batch-work")
     keys+=(/stage/api-key-batch)
+    staged+=("$STAGE/api-key-batch")
     dirs+=(/batch-work)
   fi
   case "$ARTIFACT_ROOT" in /*) root=/jobs && mounts+=(-v "$ARTIFACT_ROOT:/jobs") ;; esac
@@ -1501,7 +1502,14 @@ own_for_jobs() {
     } >"$CONFIG_DIR/handing-over"
     HANDING_OVER=1
   fi
+  # Docker Desktop on a Mac keeps a container's chown of a file in your folder
+  # as an extended attribute of that file, which it can write only while the
+  # file is writable by you: a 0400 key would refuse it ("Permission denied").
+  # So the staged keys (0400, write_key and refresh-key.sh --into) are made
+  # yours to write first, and 0400 again once they are the jobs' user's.
+  chmod u+w "${staged[@]}"
   docker run --rm --user 0 --entrypoint chown "${mounts[@]}" "$RUNTIME_IMAGE" "$JOB_USER" "${keys[@]}" "${dirs[@]}"
+  docker run --rm --user 0 --entrypoint chmod "${mounts[@]}" "$RUNTIME_IMAGE" 0400 "${keys[@]}"
   docker run --rm --user 0 --entrypoint chmod "${mounts[@]}" "$RUNTIME_IMAGE" 0700 "${dirs[@]}"
   if [ -n "$root" ]; then
     docker run --rm --user 0 --entrypoint chown "${mounts[@]}" "$RUNTIME_IMAGE" "${JOB_USER%%:*}:$(id -g)" "$root"

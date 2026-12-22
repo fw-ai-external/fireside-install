@@ -263,6 +263,13 @@ variable "allow_hugging_face" {
   default     = false
 }
 
+variable "uninstall" {
+  description = "Set by install.sh --uninstall (uninstall.sh) for its destroy, never by hand: turns off the TLS inspection CA's deletion protection, so the destroy deletes it at once."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "dns_allowlist" {
   description = "The network's DNS allowlist: the VM resolves only the names it needs, so data cannot leave in DNS lookups. Turn off only if you attach your own Cloud DNS response policy to the VPC (a VPC takes one)."
   type        = bool
@@ -349,6 +356,8 @@ module "network" {
   allow_hugging_face = var.allow_hugging_face
   dns_allowlist      = var.dns_allowlist
   dns_allowed_names  = var.dns_allowed_names
+
+  ca_deletion_protection = !var.uninstall
 }
 
 module "runtime" {

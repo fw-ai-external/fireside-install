@@ -83,7 +83,7 @@
 set -euo pipefail
 
 RELEASE_PRODUCT="gcp"
-RELEASE_VERSION="0.1.8"
+RELEASE_VERSION="0.1.9"
 TERRAFORM_VERSION=1.17.2
 # terraform_<version>_SHA256SUMS from releases.hashicorp.com.
 terraform_sha256() {

@@ -14,6 +14,10 @@
 #     [--api-auth fireworks|key] [--api-auth-role admin|member] \
 #     [--release-images oidc|vm_image] \
 #     [--replace] [--yes] [--no-bind] [--wait-minutes 10] [--plan] [--no-connect]
+#   ./install.sh --uninstall --project <id> [--yes] [--delete-data] [--keep-binding]
+#
+# --uninstall removes the install once you confirm: uninstall.sh --help says
+# what it destroys and what it keeps (your data, unless --delete-data).
 #
 # Rerunning it upgrades in place (same state bucket). It starts from your
 # terraform.tfvars (or the copy saved with the state) and keeps every setting
@@ -80,6 +84,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 die() { echo "install.sh: $*" >&2; exit 1; }
+
+# --uninstall: uninstall.sh does it, with the other arguments.
+for arg in "$@"; do
+  if [ "$arg" = --uninstall ]; then
+    rest=()
+    for other in "$@"; do [ "$other" = --uninstall ] || rest+=("$other"); done
+    exec ./uninstall.sh ${rest[@]+"${rest[@]}"}
+  fi
+done
 
 project="" account="" region="" zone="" machine_type="" fw_sa="" action="apply"
 api="" api_port="" api_hostname="" wait_minutes=10

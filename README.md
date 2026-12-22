@@ -1,9 +1,9 @@
-# Fireside gcp 0.1.8: Terraform
+# Fireside gcp 0.1.9: Terraform
 
 Install with one command, from any machine with gcloud signed in to your project:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fw-ai-external/fireside-install/v0.1.8/install.sh |
+curl -fsSL https://raw.githubusercontent.com/fw-ai-external/fireside-install/v0.1.9/install.sh |
   bash -s -- gcp --project <project> --fireworks-account <account>
 ```
 
@@ -20,4 +20,4 @@ on your own machine in Docker instead, with your Fireworks API key exported in
 To run in a VPC you already have, read `existing-vpc.md` first.
 
 Each quickstart reads `fireside-release.json` from its own directory: this release's VM images and
-image digests. Every module in this package is version 0.1.8; reference them by path, as the examples do.
+image digests. Every module in this package is version 0.1.9; reference them by path, as the examples do.
